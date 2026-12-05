@@ -110,7 +110,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-ser
 <script>
 "use strict";
 /* ============ Zamerko: ядро ============ */
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const STORE_KEY = 'zamerko.db.v1';
 
 // ---------- помощни ----------
@@ -302,6 +302,8 @@ function header() {
   if (S.screen === 'room') { back = `<button class="hb" onclick="go('project')" aria-label="Назад">‹</button>`; title = room()?.name; }
   if (S.screen === 'elev') { back = `<button class="hb" onclick="go('room')" aria-label="Назад">‹</button>`; const r = room(); title = (r?.name || '') + ' · Стена ' + ((S.elevWallIdx ?? 0) + 1); }
   if (S.screen === 'settings') { back = `<button class="hb" onclick="go(S.prevScreen||'home')" aria-label="Назад">‹</button>`; title = 'Настройки'; }
+  if (S.screen === 'fin') { back = `<button class="hb" onclick="go('room')" aria-label="Назад">‹</button>`; title = (room()?.name || '') + ' · Покрития'; }
+  if (S.screen === 'qty') { back = `<button class="hb" onclick="go('project')" aria-label="Назад">‹</button>`; title = 'Количествена сметка'; }
   if (S.screen === 'pinfo') { back = `<button class="hb" onclick="go('project')" aria-label="Назад">‹</button>`; title = 'Данни за обекта'; }
   const inProj = !!proj() && S.screen !== 'home' && S.screen !== 'settings';
   h.innerHTML = `${back}<h1>${esc(title)}</h1>
@@ -327,6 +329,8 @@ function render() {
   else if (S.screen === 'elev') renderElev();
   else if (S.screen === 'settings') m.innerHTML = settingsView();
   else if (S.screen === 'pinfo') m.innerHTML = pinfoView();
+  else if (S.screen === 'fin') { if (!room()) { go('project'); return; } m.innerHTML = finView(); }
+  else if (S.screen === 'qty') m.innerHTML = qtyView();
 }
 
 // ---------- начален екран ----------
@@ -379,8 +383,7 @@ function projectView() {
       <div class="seg" style="margin-bottom:8px">${p.floors.map(x => `<button class="${x.id === S.fid ? 'on' : ''}" onclick="S.fid='${x.id}';render()">${esc(x.name)}</button>`).join('')}<button onclick="addFloor()" style="flex:0 0 44px">＋</button></div>
       <div id="fplan" style="height:240px;position:relative;background:#fbfbfc;border-radius:10px;overflow:hidden"></div>
     </div>
-    <button class="btn block" onclick="addRoom()">＋ Ново помещение</button>
-    <div style="height:12px"></div>
+    <div class="row" style="margin-bottom:12px"><button class="btn" onclick="addRoom()">＋ Ново помещение</button><button class="btn sec" onclick="go('qty')">Количества</button></div>
     <div class="card">
       <h2>Помещения · ${esc(f.name)}</h2>
       ${f.rooms.length ? f.rooms.map(r => { const s = roomStats(r); return `<div class="list-item" onclick="openRoom('${r.id}')"><div class="t"><b>${esc(r.name)}<span class="tag">${ROOM_TYPES[r.type] || ''}</span></b><small>${s.area != null ? fmtArea(s.area) : (r.walls.length ? 'незатворен контур' : 'без стени')} · h ${fmtLen(r.h)} · ${(r.openings || []).length} отвора</small></div><span class="chev">›</span></div>`; }).join('')
@@ -801,6 +804,7 @@ function roomPanel(r) {
   return `<h3>${esc(r.name)}<span class="tag">${ROOM_TYPES[r.type]}</span></h3>
     <div class="stat"><div><b>${fmtNum(s.area, 2)}</b><small>под, м²</small></div><div><b>${fmtNum(s.perim, 2)}</b><small>периметър, м</small></div><div><b>${fmtNum(s.volume, 2)}</b><small>обем, м³</small></div>
     <div><b>${fmtNum(s.wallGross, 2)}</b><small>стени бруто, м²</small></div><div><b>${fmtNum(s.opsDed, 2)}</b><small>отвори, м²</small></div><div><b>${fmtNum(s.wallNet, 2)}</b><small>стени нето, м²</small></div></div>
+    <div class="actions"><button class="btn" style="flex:2" onclick="openFin()">Покрития: ${['floor', 'wall', 'ceil'].map(k => SURF[k].toLowerCase() + ' ' + ((r.fin?.[k] || []).length || '–')).join(', ')}</button></div>
     <p class="note">Докосни стена, за да я промениш или да добавиш врата или прозорец. Двойно докосване отваря изгледа на стената.</p>
     <div class="actions"><button class="btn ghost" onclick="roomSettings()">Помещение…</button><button class="btn ghost" onclick="reopenRoom()">Отвори контура</button></div>`;
 }
@@ -1028,6 +1032,365 @@ function renderElev() {
 function elevStep(d) { const r = room(); const n = r.walls.length; const i = (S.elevWallIdx + d + n) % n; S.sel = null; openElev(r.walls[i].id); }
 function elevAdd(type) { S.sel = { type: 'wall', id: S.elevWall }; addOpening(type); }
 
+// ---------- библиотека с материали (раздели 7, 8, 9, 10, 15, 16.9) ----------
+// k: как се смята количеството
+//   a     площ × r                  mm  площ × r × дебелина(мм)
+//   m3    площ × дебелина (м³)      p   периметър × r
+//   skirt (периметър − врати) × r   up  (площ + периметър × обръщане) × r
+//   edge  ръбове на страниците × r
+const BRANDS = {
+  adh: ['Teracol, Baumakol', 'Ceresit, Weber, Knauf', 'Mapei, Kerakoll'],
+  grout: ['Teracol, Baumakol', 'Ceresit, Weber', 'Mapei, Kerakoll'],
+  level: ['Teracol, Baumakol', 'Baumit, Weber, Ceresit', 'Mapei, Knauf'],
+  plaster: ['Baumakol', 'Baumit, Weber', 'Knauf'],
+  putty: ['Teracol, Baumakol', 'Baumit, Ceresit', 'Knauf'],
+  hydro: ['Teracol', 'Ceresit, Weber', 'Mapei, Knauf'],
+  gk: ['Siniat', 'Rigips', 'Knauf'],
+  paint: ['Leko, Vitex', 'Orgachim', 'Tikkurila, Caparol'],
+  eps: ['местни производители', 'Fibran', 'Austrotherm'],
+  wool: ['местни производители', 'Isover', 'Knauf Insulation, Rockwool'],
+  lam: ['Kronospan, Classen', 'Egger, Kaindl', 'Quick-Step'],
+  sil: ['без марка', 'Soudal, Den Braven', 'Mapei']
+};
+const TIERS = ['Евтин', 'Среден', 'Скъп'];
+const SURF = { floor: 'Под', wall: 'Стени', ceil: 'Таван' };
+const LIB = [
+  // ---- под ----
+  { c: 'П01', s: 'floor', n: 'Демонтаж на стара настилка', wu: 'м²', m: [] },
+  { c: 'П02', s: 'floor', n: 'Почистване и обезпрашаване на основата', wu: 'м²', m: [] },
+  { c: 'П03', s: 'floor', n: 'Дълбокопроникващ грунд', wu: 'м²', b: 'paint', m: [{ n: 'Грунд дълбокопроникващ', u: 'л', k: 'a', r: 0.15, pk: 10, pn: 'туба 10 л' }] },
+  { c: 'П04', s: 'floor', n: 'Контактен грунд (бетонконтакт)', wu: 'м²', b: 'level', m: [{ n: 'Бетонконтакт', u: 'кг', k: 'a', r: 0.3, pk: 20, pn: 'кофа 20 кг' }] },
+  { c: 'П05', s: 'floor', n: 'Пароизолация PE фолио 0,2 мм', wu: 'м²', m: [{ n: 'PE фолио 0,2 мм (+застъпване и обръщане 15 см)', u: 'м²', k: 'up', up: 150, r: 1.1 }] },
+  { c: 'П06', s: 'floor', n: 'Топлоизолация EPS / XPS под замазка', wu: 'м²', t: 50, b: 'eps', m: [{ n: 'EPS / XPS', u: 'м³', k: 'm3', r: 1 }] },
+  { c: 'П07', s: 'floor', n: 'Ударна звукоизолация', wu: 'м²', t: 10, m: [{ n: 'Звукоизолация (EPS-T / PE пяна)', u: 'м²', k: 'a', r: 1 }] },
+  { c: 'П08', s: 'floor', n: 'Периметрова дилатационна лента', wu: 'л.м.', wb: 'p', m: [{ n: 'Дилатационна лента', u: 'л.м.', k: 'p', r: 1, pk: 50, pn: 'ролка 50 м' }] },
+  { c: 'П09', s: 'floor', n: 'Подово отопление (тръба, стъпка 15 см)', wu: 'м²', m: [{ n: 'Тръба PE-Xa / PE-RT 16 мм', u: 'л.м.', k: 'a', r: 6.5, pk: 200, pn: 'ролка 200 м' }, { n: 'Системна плоча с гърбици', u: 'м²', k: 'a', r: 1 }] },
+  { c: 'П10', s: 'floor', n: 'Циментово-пясъчна замазка', wu: 'м²', t: 50, m: [{ n: 'Замазка (разтвор)', u: 'м³', k: 'm3', r: 1 }, { n: 'Армировъчна мрежа Ø4, око 15 см', u: 'м²', k: 'a', r: 1.1, nb: 1 }] },
+  { c: 'П11', s: 'floor', n: 'Самонивелираща смес', wu: 'м²', t: 5, b: 'level', m: [{ n: 'Самонивелираща смес', u: 'кг', k: 'mm', r: 1.6, pk: 25, pn: 'торба 25 кг' }] },
+  { c: 'П12', s: 'floor', n: 'Изравнителна смес (ръчно)', wu: 'м²', t: 10, b: 'level', m: [{ n: 'Изравнителна смес', u: 'кг', k: 'mm', r: 1.9, pk: 25, pn: 'торба 25 кг' }] },
+  { c: 'П13', s: 'floor', n: 'Хидроизолация с обръщане 20 см', wu: 'м²', wb: 'up', up: 200, b: 'hydro', m: [{ n: 'Хидроизолация течно фолио (2 слоя)', u: 'кг', k: 'up', up: 200, r: 1.4, pk: 7, pn: 'кофа 7 кг' }, { n: 'Уплътнителна лента за ъгли', u: 'л.м.', k: 'p', r: 1.1, pk: 10, pn: 'ролка 10 м' }] },
+  { c: 'П14', s: 'floor', n: 'Настилка от плочки / гранитогрес', wu: 'м²', b: 'adh', m: [{ n: 'Плочки / гранитогрес', u: 'м²', k: 'a', r: 1, nb: 1 }, { n: 'Лепило за плочки C2TE', u: 'кг', k: 'a', r: 4, pk: 25, pn: 'торба 25 кг' }, { n: 'Фугираща смес CG2', b: 'grout', u: 'кг', k: 'a', r: 0.4, pk: 5, pn: 'торба 5 кг' }] },
+  { c: 'П15', s: 'floor', n: 'Едроформатни плочки (60×120 и по-големи)', wu: 'м²', b: 'adh', m: [{ n: 'Едроформатни плочки', u: 'м²', k: 'a', r: 1, nb: 1 }, { n: 'Лепило C2TE S1 (двойно намазване)', u: 'кг', k: 'a', r: 6, pk: 25, pn: 'торба 25 кг' }, { n: 'Фугираща смес CG2', b: 'grout', u: 'кг', k: 'a', r: 0.3, pk: 5, pn: 'торба 5 кг' }, { n: 'Нивелираща система (клипси)', nb: 1, u: 'бр.', k: 'a', r: 12, pk: 100, pn: 'пакет 100 бр.' }] },
+  { c: 'П16', s: 'floor', n: 'Ламинат', wu: 'м²', b: 'lam', m: [{ n: 'Ламинат', u: 'м²', k: 'a', r: 1 }, { n: 'Подложка за ламинат', u: 'м²', k: 'a', r: 1, nb: 1 }] },
+  { c: 'П17', s: 'floor', n: 'Винил SPC (клик)', wu: 'м²', m: [{ n: 'Винил SPC', u: 'м²', k: 'a', r: 1 }] },
+  { c: 'П18', s: 'floor', n: 'Трислоен паркет, лепен', wu: 'м²', m: [{ n: 'Трислоен паркет', u: 'м²', k: 'a', r: 1 }, { n: 'Лепило за паркет', u: 'кг', k: 'a', r: 1, pk: 15, pn: 'кофа 15 кг' }] },
+  { c: 'П19', s: 'floor', n: 'Первази', wu: 'л.м.', wb: 'skirt', m: [{ n: 'Перваз', u: 'л.м.', k: 'skirt', r: 1, pk: 2.5, pn: 'приръчка 2,5 м' }] },
+  { c: 'П20', s: 'floor', n: 'Санитарен силикон по ъглите', wu: 'л.м.', wb: 'p', b: 'sil', m: [{ n: 'Силикон санитарен', u: 'бр.', k: 'p', r: 0.1, pk: 1, pn: 'флакон 300 мл' }] },
+  // ---- стени ----
+  { c: 'С01', s: 'wall', n: 'Сваляне на стара боя / тапети', wu: 'м²', m: [] },
+  { c: 'С02', s: 'wall', n: 'Дълбокопроникващ грунд', wu: 'м²', b: 'paint', m: [{ n: 'Грунд дълбокопроникващ', u: 'л', k: 'a', r: 0.15, pk: 10, pn: 'туба 10 л' }] },
+  { c: 'С03', s: 'wall', n: 'Контактен грунд', wu: 'м²', b: 'level', m: [{ n: 'Бетонконтакт', u: 'кг', k: 'a', r: 0.3, pk: 20, pn: 'кофа 20 кг' }] },
+  { c: 'С04', s: 'wall', n: 'Варо-циментова машинна мазилка', wu: 'м²', t: 15, b: 'plaster', m: [{ n: 'Машинна мазилка варо-циментова', u: 'кг', k: 'mm', r: 1.4, pk: 30, pn: 'торба 30 кг' }, { n: 'Мазилкови водачи', nb: 1, u: 'л.м.', k: 'a', r: 0.8, pk: 3, pn: 'бр. 3 м' }, { n: 'Ъглови профили (страници)', nb: 1, u: 'л.м.', k: 'edge', r: 1, pk: 3, pn: 'бр. 3 м' }] },
+  { c: 'С05', s: 'wall', n: 'Гипсова машинна мазилка', wu: 'м²', t: 10, b: 'plaster', m: [{ n: 'Гипсова машинна мазилка', u: 'кг', k: 'mm', r: 1.0, pk: 30, pn: 'торба 30 кг' }, { n: 'Мазилкови водачи', nb: 1, u: 'л.м.', k: 'a', r: 0.8, pk: 3, pn: 'бр. 3 м' }, { n: 'Ъглови профили (страници)', nb: 1, u: 'л.м.', k: 'edge', r: 1, pk: 3, pn: 'бр. 3 м' }] },
+  { c: 'С06', s: 'wall', n: 'Гипсова шпакловка, груба', wu: 'м²', t: 3, b: 'putty', m: [{ n: 'Гипсова шпакловка груба', u: 'кг', k: 'mm', r: 1.1, pk: 25, pn: 'торба 25 кг' }] },
+  { c: 'С07', s: 'wall', n: 'Финишна шпакловка (2 слоя)', wu: 'м²', t: 1.5, b: 'putty', m: [{ n: 'Финишна шпакловка', u: 'кг', k: 'mm', r: 0.9, pk: 25, pn: 'торба 25 кг' }] },
+  { c: 'С08', s: 'wall', n: 'Шпакловка с физелин', wu: 'м²', m: [{ n: 'Стъклофибърна мрежа (физелин)', u: 'м²', k: 'a', r: 1.1, pk: 50, pn: 'ролка 50 м²' }] },
+  { c: 'С09', s: 'wall', n: 'Шкурене и обезпрашаване', wu: 'м²', m: [] },
+  { c: 'С10', s: 'wall', n: 'Грунд под боя', wu: 'м²', b: 'paint', m: [{ n: 'Грунд под боя', u: 'л', k: 'a', r: 0.12, pk: 10, pn: 'туба 10 л' }] },
+  { c: 'С11', s: 'wall', n: 'Боядисване с латекс', wu: 'м²', coats: 2, b: 'paint', m: [{ n: 'Латекс', u: 'л', k: 'a', r: 0.13, pk: 15, pn: 'кофа 15 л' }] },
+  { c: 'С12', s: 'wall', n: 'Миеща се / противогъбична боя', wu: 'м²', coats: 2, b: 'paint', m: [{ n: 'Миеща се боя', u: 'л', k: 'a', r: 0.13, pk: 10, pn: 'кофа 10 л' }] },
+  { c: 'С13', s: 'wall', n: 'Хидроизолация на стени', wu: 'м²', b: 'hydro', m: [{ n: 'Хидроизолация течно фолио (2 слоя)', u: 'кг', k: 'a', r: 1.4, pk: 7, pn: 'кофа 7 кг' }] },
+  { c: 'С14', s: 'wall', n: 'Облицовка с фаянс', wu: 'м²', b: 'adh', m: [{ n: 'Фаянс / стенни плочки', u: 'м²', k: 'a', r: 1, nb: 1 }, { n: 'Лепило за плочки C1T / C2TE', u: 'кг', k: 'a', r: 3, pk: 25, pn: 'торба 25 кг' }, { n: 'Фугираща смес', b: 'grout', u: 'кг', k: 'a', r: 0.3, pk: 5, pn: 'торба 5 кг' }, { n: 'Ъглови профили за плочки', nb: 1, u: 'л.м.', k: 'edge', r: 1, pk: 2.5, pn: 'бр. 2,5 м' }] },
+  { c: 'С15', s: 'wall', n: 'Облицовка с едроформатен гранитогрес', wu: 'м²', b: 'adh', m: [{ n: 'Гранитогрес за стена', u: 'м²', k: 'a', r: 1, nb: 1 }, { n: 'Лепило C2TE S1 (двойно намазване)', u: 'кг', k: 'a', r: 6, pk: 25, pn: 'торба 25 кг' }, { n: 'Фугираща смес', b: 'grout', u: 'кг', k: 'a', r: 0.3, pk: 5, pn: 'торба 5 кг' }] },
+  { c: 'С16', s: 'wall', n: 'Предстенна обшивка с гипсокартон', wu: 'м²', b: 'gk', m: [{ n: 'Гипсокартон 12,5 мм', u: 'м²', k: 'a', r: 1.05 }, { n: 'Профил CW/CD', u: 'л.м.', k: 'a', r: 2, pk: 3, pn: 'бр. 3 м' }, { n: 'Профил UW/UD', u: 'л.м.', k: 'a', r: 0.8, pk: 3, pn: 'бр. 3 м' }, { n: 'Винтове за ГК', u: 'бр.', k: 'a', r: 20, pk: 1000, pn: 'кутия 1000 бр.' }] },
+  // ---- таван ----
+  { c: 'Т01', s: 'ceil', n: 'Дълбокопроникващ грунд', wu: 'м²', b: 'paint', m: [{ n: 'Грунд дълбокопроникващ', u: 'л', k: 'a', r: 0.15, pk: 10, pn: 'туба 10 л' }] },
+  { c: 'Т02', s: 'ceil', n: 'Гипсова шпакловка, груба', wu: 'м²', t: 3, b: 'putty', m: [{ n: 'Гипсова шпакловка груба', u: 'кг', k: 'mm', r: 1.1, pk: 25, pn: 'торба 25 кг' }] },
+  { c: 'Т03', s: 'ceil', n: 'Финишна шпакловка (2 слоя)', wu: 'м²', t: 1.5, b: 'putty', m: [{ n: 'Финишна шпакловка', u: 'кг', k: 'mm', r: 0.9, pk: 25, pn: 'торба 25 кг' }] },
+  { c: 'Т04', s: 'ceil', n: 'Гипсова машинна мазилка', wu: 'м²', t: 10, b: 'plaster', m: [{ n: 'Гипсова машинна мазилка', u: 'кг', k: 'mm', r: 1.0, pk: 30, pn: 'торба 30 кг' }] },
+  { c: 'Т05', s: 'ceil', n: 'Грунд под боя', wu: 'м²', b: 'paint', m: [{ n: 'Грунд под боя', u: 'л', k: 'a', r: 0.12, pk: 10, pn: 'туба 10 л' }] },
+  { c: 'Т06', s: 'ceil', n: 'Боядисване с латекс', wu: 'м²', coats: 2, b: 'paint', m: [{ n: 'Латекс', u: 'л', k: 'a', r: 0.13, pk: 15, pn: 'кофа 15 л' }] },
+  { c: 'Т07', s: 'ceil', n: 'Окачен таван от гипсокартон', wu: 'м²', b: 'gk', m: [{ n: 'Гипсокартон 12,5 мм', u: 'м²', k: 'a', r: 1.05 }, { n: 'Профил CD 60/27', u: 'л.м.', k: 'a', r: 3, pk: 3, pn: 'бр. 3 м' }, { n: 'Профил UD 27/28', u: 'л.м.', k: 'p', r: 1, pk: 3, pn: 'бр. 3 м' }, { n: 'Окачвачи', u: 'бр.', k: 'a', r: 1.2 }, { n: 'Винтове за ГК', u: 'бр.', k: 'a', r: 20, pk: 1000, pn: 'кутия 1000 бр.' }, { n: 'Кантова лента', u: 'л.м.', k: 'p', r: 1 }] },
+  { c: 'Т08', s: 'ceil', n: 'Касетъчен таван 60×60', wu: 'м²', m: [{ n: 'Пана 60×60', u: 'бр.', k: 'a', r: 2.8 }, { n: 'Профил T24 главен', u: 'л.м.', k: 'a', r: 0.85 }, { n: 'Профил T24 напречен', u: 'л.м.', k: 'a', r: 1.7 }, { n: 'Периметров ъглов профил', u: 'л.м.', k: 'p', r: 1, pk: 3, pn: 'бр. 3 м' }, { n: 'Окачвачи', u: 'бр.', k: 'a', r: 0.7 }] },
+  { c: 'Т09', s: 'ceil', n: 'Корниз / холкер', wu: 'л.м.', wb: 'p', m: [{ n: 'Корниз', u: 'л.м.', k: 'p', r: 1, pk: 2, pn: 'бр. 2 м' }] }
+];
+const LIBI = Object.fromEntries(LIB.map(x => [x.c, x]));
+const L = (c, o = {}) => ({ id: uid(), it: c, ...o });
+const TEMPLATES = {
+  floor: [
+    { n: 'Плочки върху замазка', l: () => [L('П02'), L('П03'), L('П08'), L('П10'), L('П14'), L('П19')] },
+    { n: 'Ламинат върху саморазливна', l: () => [L('П02'), L('П03'), L('П11'), L('П16'), L('П19')] },
+    { n: 'Подово отопление с плочки', l: () => [L('П02'), L('П05'), L('П06', { t: 30 }), L('П08'), L('П09'), L('П10', { t: 65 }), L('П14'), L('П19')] },
+    { n: 'Баня: хидроизолация и плочки', l: () => [L('П02'), L('П03'), L('П12'), L('П13'), L('П14'), L('П20')] }
+  ],
+  wall: [
+    { n: 'Шпакловка и латекс', l: () => [L('С02'), L('С06'), L('С07'), L('С09'), L('С10'), L('С11')] },
+    { n: 'Мазилка, шпакловка, латекс', l: () => [L('С03'), L('С04'), L('С07'), L('С09'), L('С10'), L('С11')] },
+    { n: 'Баня: фаянс до тавана', l: () => [L('С02'), L('С13', { to: 2100 }), L('С14')] },
+    { n: 'Баня: фаянс до 2,10, отгоре боя', l: () => [L('С02'), L('С13', { to: 2100 }), L('С14', { to: 2100 }), L('С07', { from: 2100 }), L('С10', { from: 2100 }), L('С12', { from: 2100 })] }
+  ],
+  ceil: [
+    { n: 'Шпакловка и латекс', l: () => [L('Т01'), L('Т02'), L('Т03'), L('Т05'), L('Т06')] },
+    { n: 'Окачен таван ГК и латекс', l: () => [L('Т07'), L('Т03'), L('Т05'), L('Т06')] },
+    { n: 'Касетъчен таван', l: () => [L('Т08')] }
+  ]
+};
+
+// ---------- изчисления ----------
+function wallZone(r, from, to) {
+  // площ на стените в зона по височина [from, to] мм, нето от отворите, + страници
+  const g = geo(r); const H = r.h; const top = Math.min(to ?? H, H), bot = Math.max(0, from || 0);
+  const seg = Math.max(0, top - bot);
+  const minA = DB.settings.deductMin || 0;
+  let gross = g.perim * seg / 1e6, ded = 0, rev = 0;
+  (r.openings || []).forEach(o => {
+    if (!g.W.find(x => x.w.id === o.wallId)) return;
+    const s0 = o.sill || 0, s1 = s0 + o.h;
+    const ov = Math.max(0, Math.min(s1, top) - Math.max(s0, bot));
+    if (opArea(o) >= minA) {
+      ded += o.w * ov / 1e6;
+      const d = o.depth || 0;
+      if (d > 0) { rev += 2 * d * ov / 1e6; if (s1 > bot && s1 <= top) rev += d * o.w / 1e6; }
+    }
+  });
+  return { gross, ded, rev, net: gross - ded + rev };
+}
+function edgesLen(r) { // ръбове на страниците (за ъглови профили), м
+  return (r.openings || []).reduce((s, o) => s + ((o.depth || 0) > 0 ? (2 * o.h + (o.type === 'window' ? 2 : 1) * o.w) / 1000 : 0), 0);
+}
+function roomCtx(r) {
+  const st = roomStats(r);
+  const doors = (r.openings || []).filter(o => o.type !== 'window').reduce((s, o) => s + o.w / 1000, 0);
+  return { st, P: st.perim, A: st.area || 0, skirt: Math.max(0, st.perim - doors), edges: edgesLen(r) };
+}
+function layerLines(r, surf, ly, ctx) {
+  const it = LIBI[ly.it]; if (!it) return [];
+  let A = surf === 'floor' ? ctx.A : surf === 'ceil' ? ctx.A : wallZone(r, ly.from, ly.to).net;
+  const t = ly.t ?? it.t ?? 0; const coats = ly.coats ?? it.coats ?? 1;
+  const waste = ly.waste ?? DB.settings.waste ?? 10;
+  const zone = surf === 'wall' && (ly.from || ly.to != null) ? ` (${fmtNum((ly.from || 0) / 1000, 2)}–${ly.to != null ? fmtNum(Math.min(ly.to, r.h) / 1000, 2) : 'таван'} м)` : '';
+  const thick = it.t != null ? (t < 10 ? `, ${trimZeros(fmtNum(t, 1))} мм` : `, ${trimZeros(fmtNum(t / 10, 1))} см`) : '';
+  const out = [];
+  const base = k => k === 'p' ? ctx.P : k === 'skirt' ? ctx.skirt : k === 'edge' ? ctx.edges : k === 'up' ? null : A;
+  const wq = it.wb === 'up' ? A + ctx.P * (it.up || 200) / 1000 : base(it.wb || 'a');
+  out.push({ kind: 'work', code: it.c, surf, name: it.n + thick + (coats > 1 ? `, ${coats} слоя` : '') + zone, unit: it.wu, net: wq, waste: 0, total: wq });
+  const tier = ly.tier ?? 1;
+  it.m.forEach((m, i) => {
+    let q;
+    if (m.k === 'a') q = A * m.r;
+    else if (m.k === 'mm') q = A * m.r * t;
+    else if (m.k === 'm3') q = A * t / 1000;
+    else if (m.k === 'p') q = ctx.P * m.r;
+    else if (m.k === 'skirt') q = ctx.skirt * m.r;
+    else if (m.k === 'edge') q = ctx.edges * m.r;
+    else if (m.k === 'up') q = (A + ctx.P * (m.up || 200) / 1000) * m.r;
+    if (it.coats) q *= coats;
+    if (!(q > 0) && m.k === 'edge') return;
+    const bk = m.nb ? null : (m.b || it.b);
+    const total = q * (1 + waste / 100);
+    const packs = m.pk ? Math.ceil(total / m.pk - 1e-9) : null;
+    out.push({ kind: 'mat', code: it.c + '.' + (i + 1), surf, name: m.n + (m.k === 'm3' || m.k === 'mm' ? thick : ''), unit: m.u, net: q, waste, total, packs, pn: m.pn, brand: bk ? BRANDS[bk][tier] : '', tier: bk ? TIERS[tier] : '' });
+  });
+  return out;
+}
+function roomLines(r) {
+  if (!r.closed) return [];
+  const ctx = roomCtx(r); const f = r.fin || {}; const out = [];
+  ['floor', 'wall', 'ceil'].forEach(s => (f[s] || []).forEach(ly => layerLines(r, s, ly, ctx).forEach(x => out.push({ ...x, room: r.name, rid: r.id }))));
+  (r.manual || []).forEach(m => out.push({ kind: m.kind || 'work', code: m.code || 'Р', surf: 'manual', name: m.name, unit: m.unit, net: m.q, waste: 0, total: m.q, room: r.name, rid: r.id }));
+  return out;
+}
+const fq = (v, u) => v == null ? '' : fmtNum(v, u === 'бр.' ? 0 : u === 'м³' ? 3 : 2);
+
+// ---------- екран „Покрития“ ----------
+function openFin(surf) { S.finSurf = surf || S.finSurf || 'floor'; S.sel = null; go('fin'); }
+function finView() {
+  const r = room(); const s = S.finSurf; r.fin = r.fin || {}; const ls = r.fin[s] || [];
+  const ctx = roomCtx(r); const u = UL[DB.settings.units];
+  let head = '';
+  if (s === 'floor') { const tt = ls.reduce((a, l) => a + (LIBI[l.it]?.t != null ? (l.t ?? LIBI[l.it].t) : 0), 0); head = `Площ ${fmtArea(ctx.A)} · периметър ${fmtNum(ctx.P, 2)} м · дебелина на пакета ${trimZeros(fmtNum(tt / 10, 1))} см`; }
+  if (s === 'wall') { const z = wallZone(r); head = `Нето ${fmtArea(z.net)} (бруто ${fmtNum(z.gross, 2)} − отвори ${fmtNum(z.ded, 2)} + страници ${fmtNum(z.rev, 2)})`; }
+  if (s === 'ceil') head = `Площ ${fmtArea(ctx.A)} · периметър ${fmtNum(ctx.P, 2)} м`;
+  const opts = LIB.filter(x => x.s === s).map(x => `<option value="${x.c}">${x.c} ${esc(x.n)}</option>`).join('');
+  return `<div class="pad">
+    <div class="seg" style="margin-bottom:10px">${Object.entries(SURF).map(([k, v]) => `<button class="${k === s ? 'on' : ''}" onclick="S.finSurf='${k}';render()">${v} ${(r.fin[k] || []).length ? '· ' + r.fin[k].length : ''}</button>`).join('')}</div>
+    <p class="note" style="margin-top:0">${head}</p>
+    <div class="card"><h2>Готов пакет</h2><div class="chips">${TEMPLATES[s].map((t, i) => `<button class="chip" onclick="applyTpl('${s}',${i})">${esc(t.n)}</button>`).join('')}</div>
+      <p class="note">Пакетът замества слоевете по-долу. После можеш да ги променяш.</p></div>
+    ${ls.length ? ls.map((l, i) => layerCard(r, s, l, i, ls.length, ctx)).join('') : `<div class="empty">Няма слоеве. Избери готов пакет или добави слой.</div>`}
+    <div class="card"><h2>Добави слой</h2><div class="row"><select class="inp" id="addLy" style="flex:3">${opts}</select><button class="btn" onclick="addLayer()">＋</button></div></div>
+    ${ls.length ? `<div class="actions"><button class="btn ghost" onclick="copyFin()">Приложи и в други помещения…</button></div>` : ''}
+  </div>`;
+}
+function layerCard(r, s, l, i, n, ctx) {
+  const it = LIBI[l.it]; if (!it) return '';
+  const lines = layerLines(r, s, l, ctx);
+  const w = lines[0]; const mats = lines.slice(1);
+  const tier = l.tier ?? 1;
+  return `<div class="card" style="padding:10px 12px">
+    <div class="row" style="align-items:flex-start"><div style="flex:1"><b>${i + 1}. ${esc(it.n)}</b><div class="note" style="margin:2px 0 0">${it.c} · ${fq(w.total, w.unit)} ${w.unit}</div></div>
+      <div style="flex:0 0 auto;display:flex;gap:2px"><button class="btn ghost" style="min-height:34px;padding:0 9px" onclick="moveLayer(${i},-1)" ${i ? '' : 'disabled'}>↑</button><button class="btn ghost" style="min-height:34px;padding:0 9px" onclick="moveLayer(${i},1)" ${i < n - 1 ? '' : 'disabled'}>↓</button><button class="btn danger" style="min-height:34px;padding:0 9px" onclick="delLayer(${i})">×</button></div></div>
+    <div class="grid3" style="margin-top:8px">
+      ${it.t != null ? `<label class="f"><span>Дебелина (мм)</span><input class="inp" inputmode="decimal" value="${trimZeros(fmtNum(l.t ?? it.t, 1))}" onchange="setLayer(${i},'t',parseNum(this.value))"></label>` : ''}
+      ${it.coats ? `<label class="f"><span>Слоеве</span><input class="inp" inputmode="numeric" value="${l.coats ?? it.coats}" onchange="setLayer(${i},'coats',parseNum(this.value))"></label>` : ''}
+      ${it.m.length ? `<label class="f"><span>Фира %</span><input class="inp" inputmode="decimal" value="${trimZeros(fmtNum(l.waste ?? DB.settings.waste, 1))}" onchange="setLayer(${i},'waste',parseNum(this.value))"></label>` : ''}
+      ${s === 'wall' ? `<label class="f"><span>От височина (${UL[DB.settings.units]})</span><input class="inp" inputmode="decimal" value="${inLen(l.from || 0)}" onchange="setLayer(${i},'from',parseLen(this.value))"></label>
+        <label class="f"><span>До височина (${UL[DB.settings.units]})</span><input class="inp" inputmode="decimal" placeholder="таван" value="${l.to != null ? inLen(l.to) : ''}" onchange="setLayer(${i},'to',this.value.trim()===''?null:parseLen(this.value))"></label>` : ''}
+    </div>
+    ${it.b ? `<div class="seg" style="margin:2px 0 6px">${TIERS.map((t, k) => `<button class="${k === tier ? 'on' : ''}" onclick="setLayer(${i},'tier',${k})">${t}</button>`).join('')}</div><div class="note" style="margin:0 0 6px">Марки: ${esc([...new Set(it.m.filter(m => !m.nb).map(m => m.b || it.b))].map(k => BRANDS[k][tier]).join('; '))}</div>` : ''}
+    ${mats.length ? `<div style="font-size:14px">${mats.map(m => `<div class="row" style="padding:3px 0;border-top:1px solid var(--line)"><span style="flex:3">${esc(m.name)}</span><span style="flex:0 0 auto;text-align:right"><b>${fq(m.total, m.unit)} ${m.unit}</b>${m.packs != null ? `<br><small class="muted">${m.packs} × ${esc(m.pn)}</small>` : ''}</span></div>`).join('')}</div>` : `<div class="note" style="margin:0">Само труд, без материал.</div>`}
+  </div>`;
+}
+function applyTpl(s, i) {
+  const r = room(); const t = TEMPLATES[s][i];
+  const run = () => change(() => { r.fin = r.fin || {}; r.fin[s] = t.l(); });
+  if ((r.fin?.[s] || []).length) askConfirm(`Да заменя ли слоевете на „${SURF[s]}“ с пакета „${esc(t.n)}“?`, run); else run();
+}
+function addLayer() { const r = room(); const c = $('#addLy').value; change(() => { r.fin = r.fin || {}; (r.fin[S.finSurf] = r.fin[S.finSurf] || []).push(L(c)); }); setTimeout(() => $('#main').scrollTo(0, 1e6), 50); }
+function delLayer(i) { const r = room(); change(() => r.fin[S.finSurf].splice(i, 1)); }
+function moveLayer(i, d) { const r = room(); const a = r.fin[S.finSurf]; change(() => { const [x] = a.splice(i, 1); a.splice(i + d, 0, x); }); }
+function setLayer(i, k, v) {
+  const r = room(); const l = r.fin[S.finSurf][i];
+  if (v !== null && (isNaN(v) || v < 0)) { render(); return; }
+  change(() => { if (v === null) delete l[k]; else l[k] = v; });
+}
+function copyFin() {
+  const r = room(); const f = floor(); const s = S.finSurf;
+  const others = proj().floors.flatMap(fl => fl.rooms.filter(x => x.id !== r.id).map(x => ({ x, fl })));
+  if (!others.length) { toast('Няма други помещения'); return; }
+  modal(`<h3>Копирай „${SURF[s]}“ от ${esc(r.name)}</h3>
+    ${others.map(({ x, fl }) => `<label class="list-item" style="cursor:pointer"><input type="checkbox" value="${x.id}" style="width:22px;height:22px"><span class="t"><b>${esc(x.name)}</b><small>${esc(fl.name)}${(x.fin?.[s] || []).length ? ' · има слоеве, ще се заменят' : ''}</small></span></label>`).join('')}
+    <div class="row" style="margin-top:12px"><button class="btn ghost" onclick="closeModal()">Откажи</button><button class="btn" id="m_ok">Копирай</button></div>`, () => {
+    $('#m_ok').onclick = () => {
+      const ids = [...document.querySelectorAll('#modal input:checked')].map(x => x.value); closeModal();
+      if (!ids.length) return;
+      change(() => others.forEach(({ x }) => { if (ids.includes(x.id)) { x.fin = x.fin || {}; x.fin[s] = r.fin[s].map(l => ({ ...l, id: uid() })); } }));
+      toast(`Копирано в ${ids.length} помещения`);
+    };
+  });
+}
+
+// ---------- количествена сметка ----------
+function projectLines() {
+  const p = proj(); const out = [];
+  p.floors.forEach(f => f.rooms.forEach(r => roomLines(r).forEach(x => out.push({ ...x, floor: f.name }))));
+  (p.manual || []).forEach(m => { const total = m.q * (1 + (m.waste || 0) / 100); out.push({ kind: m.kind, code: m.code || 'Р' + m.n, surf: 'manual', name: m.name, unit: m.unit, net: m.q, waste: m.waste || 0, total, room: 'Обект', manual: m.id }); });
+  return out;
+}
+function aggregate(lines) {
+  const map = new Map();
+  lines.forEach(x => {
+    const k = x.kind + '|' + x.code + '|' + x.name + '|' + x.unit + '|' + (x.brand || '');
+    const m = map.get(k);
+    if (m) { m.net += x.net; m.total += x.total; m.rooms.add(x.room); }
+    else map.set(k, { ...x, rooms: new Set([x.room]) });
+  });
+  return [...map.values()].map(x => {
+    const it = LIBI[x.code.split('.')[0]]; const mi = it && x.kind === 'mat' ? it.m[+x.code.split('.')[1] - 1] : null;
+    return { ...x, room: [...x.rooms].join(', '), packs: mi?.pk ? Math.ceil(x.total / mi.pk - 1e-9) : null, pn: mi?.pn };
+  }).sort((a, b) => a.code.localeCompare(b.code, 'bg'));
+}
+function qtyView() {
+  const p = proj(); const all = projectLines();
+  const kind = S.qKind || 'mat', group = S.qGroup || 'room';
+  const lines = all.filter(x => x.kind === kind);
+  const open = p.floors.flatMap(f => f.rooms).filter(r => !r.closed && r.walls.length);
+  const noFin = p.floors.flatMap(f => f.rooms).filter(r => r.closed && !['floor', 'wall', 'ceil'].some(s => (r.fin?.[s] || []).length));
+  let body = '';
+  const row = x => `<div class="list-item" style="padding:8px 2px;align-items:flex-start"><div class="t"><b style="font-weight:500">${esc(x.name)}</b><small>${esc(x.code)}${x.brand ? ' · ' + esc(x.tier) + ': ' + esc(x.brand) : ''}${group === 'total' && x.room ? ' · ' + esc(x.room) : ''}</small></div>
+    <div style="text-align:right;white-space:nowrap"><b>${fq(x.total, x.unit)} ${x.unit}</b>${x.kind === 'mat' && x.waste ? `<br><small class="muted">нето ${fq(x.net, x.unit)} + ${trimZeros(fmtNum(x.waste, 1))}%</small>` : ''}${x.packs != null ? `<br><small style="color:var(--acc)">${x.packs} × ${esc(x.pn)}</small>` : ''}
+    ${x.manual ? `<br><button class="chip" style="margin-top:4px" onclick="delManual('${x.manual}')">Махни</button>` : ''}</div></div>`;
+  if (group === 'room') {
+    const rooms = [...new Set(lines.map(x => x.room))];
+    body = rooms.map(rn => `<div class="card"><h2>${esc(rn)}</h2>${['floor', 'wall', 'ceil', 'manual'].map(s => { const ls = lines.filter(x => x.room === rn && x.surf === s); return ls.length ? `<div class="note" style="margin:8px 0 0;font-weight:600">${SURF[s] || 'Ръчни позиции'}</div>` + ls.map(row).join('') : ''; }).join('')}</div>`).join('');
+  } else body = `<div class="card">${aggregate(lines).map(row).join('')}</div>`;
+  return `<div class="pad">
+    <div class="seg" style="margin-bottom:8px"><button class="${kind === 'mat' ? 'on' : ''}" onclick="S.qKind='mat';render()">Материали</button><button class="${kind === 'work' ? 'on' : ''}" onclick="S.qKind='work';render()">Работи</button></div>
+    <div class="seg" style="margin-bottom:10px"><button class="${group === 'room' ? 'on' : ''}" onclick="S.qGroup='room';render()">По помещения</button><button class="${group === 'total' ? 'on' : ''}" onclick="S.qGroup='total';render()">Общо за обекта</button></div>
+    ${open.length ? `<p class="note warn">Незатворени помещения не се смятат: ${open.map(r => esc(r.name)).join(', ')}.</p>` : ''}
+    ${noFin.length ? `<p class="note">Без покрития: ${noFin.map(r => esc(r.name)).join(', ')}. Отвори помещението → „Покрития“.</p>` : ''}
+    ${lines.length ? body : `<div class="empty">Още няма количества.<br>Задай покрития на помещенията.</div>`}
+    <div class="actions"><button class="btn" onclick="exportXlsx()">⤓ Excel</button><button class="btn ghost" onclick="copyShopping()">Копирай списъка</button><button class="btn ghost" onclick="addManual()">＋ Ръчна позиция</button></div>
+    <p class="note">Фира по подразбиране ${trimZeros(fmtNum(DB.settings.waste, 1))}% (сменя се в Настройки или за всеки слой). Нормите са ориентировъчни.</p>
+  </div>`;
+}
+function addManual() {
+  modal(`<h3>Ръчна позиция</h3>
+    <div class="seg" id="m_k" style="margin-bottom:10px"><button data-v="work" class="on" onclick="segPick(this)">Работа</button><button data-v="mat" onclick="segPick(this)">Материал</button></div>
+    <label class="f"><span>Наименование</span><input class="inp" id="m_n"></label>
+    <div class="grid2"><label class="f"><span>Единица</span><select class="inp" id="m_u">${['м²', 'л.м.', 'м³', 'бр.', 'кг', 'л', 'к-т', 'ч.'].map(u => `<option>${u}</option>`).join('')}</select></label>
+    <label class="f"><span>Количество</span><input class="inp" id="m_q" inputmode="decimal"></label></div>
+    <div class="row"><button class="btn ghost" onclick="closeModal()">Откажи</button><button class="btn" id="m_ok">Добави</button></div>`, () => {
+    $('#m_ok').onclick = () => {
+      const q = parseNum($('#m_q').value); const n = $('#m_n').value.trim();
+      if (!n || isNaN(q)) { toast('Попълни наименование и количество'); return; }
+      const p = proj(); closeModal();
+      change(() => { p.manual = p.manual || []; p.manualN = (p.manualN || 0) + 1; p.manual.push({ id: uid(), n: p.manualN, kind: $('#m_k .on').dataset.v, name: n, unit: $('#m_u').value, q }); });
+    };
+  });
+}
+function delManual(id) { const p = proj(); change(() => { p.manual = p.manual.filter(x => x.id !== id); }); }
+function copyShopping() {
+  const ls = aggregate(projectLines().filter(x => x.kind === 'mat'));
+  const txt = `${proj().name}: материали\n` + ls.map(x => `• ${x.name}${x.brand ? ' (' + x.brand + ')' : ''}: ${fq(x.total, x.unit)} ${x.unit}${x.packs != null ? ' = ' + x.packs + ' × ' + x.pn : ''}`).join('\n');
+  (navigator.clipboard?.writeText(txt) || Promise.reject()).then(() => toast('Списъкът е копиран'), () => { modal(`<h3>Списък за пазаруване</h3><textarea class="inp" style="height:50vh">${esc(txt)}</textarea><button class="btn block" onclick="closeModal()">Затвори</button>`); });
+}
+
+// ---------- Excel (.xlsx) без външни библиотеки ----------
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC_T[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zip(files) { // files: [{name, data:Uint8Array}] метод „store“
+  const enc = new TextEncoder(); const parts = []; const cent = []; let off = 0;
+  files.forEach(f => {
+    const nm = enc.encode(f.name); const crc = crc32(f.data); const sz = f.data.length;
+    const h = new DataView(new ArrayBuffer(30)); h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(6, 0x0800, true); h.setUint16(8, 0, true);
+    h.setUint32(14, crc, true); h.setUint32(18, sz, true); h.setUint32(22, sz, true); h.setUint16(26, nm.length, true);
+    parts.push(new Uint8Array(h.buffer), nm, f.data);
+    const c = new DataView(new ArrayBuffer(46)); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true);
+    c.setUint32(16, crc, true); c.setUint32(20, sz, true); c.setUint32(24, sz, true); c.setUint16(28, nm.length, true); c.setUint32(42, off, true);
+    cent.push(new Uint8Array(c.buffer), nm); off += 30 + nm.length + sz;
+  });
+  const csz = cent.reduce((s, x) => s + x.length, 0);
+  const e = new DataView(new ArrayBuffer(22)); e.setUint32(0, 0x06054b50, true); e.setUint16(8, files.length, true); e.setUint16(10, files.length, true); e.setUint32(12, csz, true); e.setUint32(16, off, true);
+  return new Blob([...parts, ...cent, new Uint8Array(e.buffer)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+}
+function xlsx(sheets) { // sheets: [{name, rows:[[cell]], widths:[]}]; cell: string | number | {v, b:true}
+  const x = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const col = i => { let s = ''; i++; while (i) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
+  const enc = new TextEncoder(); const F = (name, s) => ({ name, data: enc.encode(s) });
+  const files = [
+    F('[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`),
+    F('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`),
+    F('xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((s, i) => `<sheet name="${x(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`),
+    F('xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((s, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`),
+    F('xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0.00"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8F0FE"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4"><xf/><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/><xf numFmtId="164" applyNumberFormat="1"/><xf fontId="1" applyFont="1"/></cellXfs></styleSheet>`)
+  ];
+  sheets.forEach((s, i) => {
+    const rows = s.rows.map((r, ri) => `<row r="${ri + 1}">${r.map((c, ci) => {
+      if (c == null || c === '') return '';
+      const ref = col(ci) + (ri + 1); const o = typeof c === 'object' ? c : { v: c };
+      const st = o.h ? ' s="1"' : o.b ? ' s="3"' : typeof o.v === 'number' && !Number.isInteger(o.v) ? ' s="2"' : '';
+      return typeof o.v === 'number' ? `<c r="${ref}"${st}><v>${Math.round(o.v * 1000) / 1000}</v></c>` : `<c r="${ref}" t="inlineStr"${st}><is><t xml:space="preserve">${x(o.v)}</t></is></c>`;
+    }).join('')}</row>`).join('');
+    const cols = s.widths ? `<cols>${s.widths.map((w, k) => `<col min="${k + 1}" max="${k + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>` : '';
+    files.push(F(`xl/worksheets/sheet${i + 1}.xml`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>${cols}<sheetData>${rows}</sheetData></worksheet>`));
+  });
+  return zip(files);
+}
+const r2 = v => Math.round(v * 100) / 100;
+async function exportXlsx() {
+  const p = proj(); const all = projectLines();
+  const H = ['Код', 'Помещение', 'Наименование', 'Единица', 'Нетно', 'Фира %', 'Общо', 'Опаковки', 'Марка (клас)'].map(v => ({ v, h: 1 }));
+  const line = x => [x.code, x.room, x.name, x.unit, r2(x.net), x.waste || 0, r2(x.total), x.packs != null ? `${x.packs} × ${x.pn}` : '', x.brand ? `${x.brand} (${x.tier})` : ''];
+  const W = [10, 16, 46, 9, 10, 8, 10, 22, 30];
+  const s1 = [H, [{ v: 'РАБОТИ', b: 1 }], ...all.filter(x => x.kind === 'work').map(line), [], [{ v: 'МАТЕРИАЛИ', b: 1 }], ...all.filter(x => x.kind === 'mat').map(line)];
+  const s2 = [H, ...aggregate(all.filter(x => x.kind === 'mat')).map(line)];
+  const s3 = [['Етаж', 'Помещение', 'Тип', 'Под м²', 'Периметър м', 'Височина м', 'Обем м³', 'Стени бруто м²', 'Отвори м²', 'Стени нето м²', 'Таван м²'].map(v => ({ v, h: 1 }))];
+  p.floors.forEach(f => f.rooms.forEach(r => { const s = roomStats(r); s3.push([f.name, r.name, ROOM_TYPES[r.type], r2(s.area || 0), r2(s.perim), r.h / 1000, r2(s.volume || 0), r2(s.wallGross), r2(s.opsDed), r2(s.wallNet), r2(s.area || 0)]); }));
+  const s4 = [['Обект', p.name], ['Адрес', p.address || ''], ['Възложител', p.client || ''], ['Телефон', p.phone || ''], ['Дата на заснемане', p.date || ''], ['Вид', p.kind || ''], ['Вид работа', p.work || ''], ['Фира по подразбиране %', DB.settings.waste], ['Създадено със', 'Zamerko ' + VERSION]];
+  const blob = xlsx([{ name: 'Количества', rows: s1, widths: W }, { name: 'Материали общо', rows: s2, widths: W }, { name: 'Помещения', rows: s3, widths: [12, 18, 10, 10, 12, 11, 10, 14, 11, 14, 10] }, { name: 'Обект', rows: s4, widths: [24, 40] }]);
+  const name = (p.name || 'obekt').replace(/[\\/:*?"<>|]+/g, '_') + ' - количества.xlsx';
+  await shareFile(blob, name);
+}
+async function shareFile(blob, name) {
+  const file = new File([blob], name, { type: blob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
 // ---------- настройки ----------
 function settingsView() {
   const s = DB.settings;
@@ -1050,9 +1413,7 @@ function settingsView() {
 // ---------- резервно копие ----------
 function exportBackup() {
   const blob = new Blob([JSON.stringify(DB, null, 1)], { type: 'application/json' });
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-  a.download = 'zamerko-' + new Date().toISOString().slice(0, 10) + '.json'; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  shareFile(blob, 'zamerko-' + new Date().toISOString().slice(0, 10) + '.json');
 }
 function importBackup() {
   const i = document.createElement('input'); i.type = 'file'; i.accept = '.json,application/json';
