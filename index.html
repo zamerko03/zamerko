@@ -110,7 +110,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-ser
 <script>
 "use strict";
 /* ============ Zamerko: ядро ============ */
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const STORE_KEY = 'zamerko.db.v1';
 
 // ---------- помощни ----------
@@ -471,7 +471,7 @@ function thickOptions(sel) {
   const o = THICK.map((x, i) => { const on = !found && x.t === sel; if (on) found = true; return `<option value="${x.t}" ${on ? 'selected' : ''}>${x.n} см</option>`; }).join('');
   return o + (found ? '' : `<option value="${sel}" selected>Своя: ${fmtLen(sel)}</option>`);
 }
-function openRoom(id) { S.rid = id; S.sel = null; S.draft = null; S.view = null; go('room'); }
+function openRoom(id) { S.rid = id; S.sel = null; S.draft = null; S.drawFrom = 'end'; S.view = null; go('room'); }
 
 // ---------- модален прозорец ----------
 function modal(html, after) {
@@ -551,7 +551,8 @@ function roomSVG(r, v, opt = {}) {
     });
     // начална точка
     if (!r.closed) {
-      const p0 = g.pts[0], pe = g.pts[g.pts.length - 1];
+      const fs = fromStart(r);
+      const p0 = fs ? g.pts[g.pts.length - 1] : g.pts[0], pe = fs ? g.pts[0] : g.pts[g.pts.length - 1];
       out += `<circle cx="${X(p0, v)}" cy="${Y(p0, v)}" r="5" fill="#15803d"/>`;
       out += `<circle cx="${X(pe, v)}" cy="${Y(pe, v)}" r="7" fill="none" stroke="#1f6feb" stroke-width="2.5"/>`;
       // предварителен изглед на новата стена
@@ -725,15 +726,20 @@ function renderPanel() {
     const li = $('#d_len'); if (li) { li.addEventListener('input', () => { S.draft.len = parseLen(li.value); drawRoom(); }); li.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWall(); } }); }
   }
 }
+const fromStart = r => S.drawFrom === 'start' && r.walls.length > 0;
 function suggestAng(r) {
   if (!r.walls.length) return 0;
+  if (fromStart(r)) return normAng(r.walls[0].ang + 90);
   const last = r.walls[r.walls.length - 1]; return normAng(last.ang + 90);
 }
+function setDrawFrom(v) { S.drawFrom = v; const r = room(); const t = S.draft?.t; S.draft = null; renderPanel(); if (t) S.draft.t = t; drawRoom(); }
 function drawPanel(r) {
   if (!S.draft) S.draft = { len: NaN, ang: suggestAng(r), t: r.walls.length ? r.walls[r.walls.length - 1].t : (r.defT || 250) };
   const d = S.draft; const g = geo(r);
   const u = UL[DB.settings.units];
-  return `<h3>Стена ${r.walls.length + 1}<span class="muted" style="font-weight:400;font-size:13px">${r.walls.length ? 'продължава от синия кръг' : 'започва от зелената точка'}</span></h3>
+  const fs = fromStart(r);
+  return `<h3>Нова стена<span class="muted" style="font-weight:400;font-size:13px">${r.walls.length ? 'чертае се от синия кръг' : 'започва от зелената точка'}</span></h3>
+    ${r.walls.length ? `<div class="seg" style="margin-bottom:8px"><button class="${fs ? '' : 'on'}" onclick="setDrawFrom('end')">Продължи от края (стена ${r.walls.length})</button><button class="${fs ? 'on' : ''}" onclick="setDrawFrom('start')">От началото (стена 1)</button></div>` : ''}
     <div class="row" style="align-items:stretch">
       <div style="flex:1.1">
         <label class="f" style="margin-bottom:6px"><span>Дължина по вътрешния ръб (${u})</span><input class="inp big" id="d_len" inputmode="decimal" enterkeyhint="next" placeholder="0" value="${d.len > 0 ? inLen(d.len) : ''}" autocomplete="off"></label>
@@ -748,7 +754,7 @@ function drawPanel(r) {
       <button class="btn" style="flex:2" onclick="addWall()">＋ Добави стена</button>
       <button class="btn sec" onclick="closeRoom()" ${r.walls.length >= 2 ? '' : 'disabled'}>⟲ Затвори стаята</button>
     </div>
-    ${r.walls.length ? `<div class="actions"><button class="btn ghost" onclick="removeLastWall()">⌫ Махни последната</button><button class="btn ghost" onclick="roomSettings()">Помещение…</button></div>` : `<div class="actions"><button class="btn ghost" onclick="roomSettings()">Помещение…</button></div>`}
+    ${r.walls.length ? `<div class="actions"><button class="btn ghost" onclick="removeLastWall()">⌫ Махни ${fs ? 'първата' : 'последната'}</button><button class="btn ghost" onclick="roomSettings()">Помещение…</button></div>` : `<div class="actions"><button class="btn ghost" onclick="roomSettings()">Помещение…</button></div>`}
     ${r.walls.length >= 2 ? `<p class="note">До началото остават ${fmtLen(g.gap)}.</p>` : `<p class="note">Въведи дължината, избери посока и натисни „Добави стена“. Посоката 90° завива наляво спрямо предишната стена и се предлага сама.</p>`}`;
 }
 function setDraftAng(a) { if (isNaN(a)) return; const li = $('#d_len'); if (li) S.draft.len = parseLen(li.value); S.draft.ang = normAng(a); renderPanel(); drawRoom(); }
@@ -756,20 +762,33 @@ function addWall() {
   const r = room(); const li = $('#d_len'); const len = parseLen(li?.value);
   if (!(len > 0)) { toast('Въведи дължина на стената'); li?.focus(); return; }
   const d = S.draft;
-  change(() => { r.walls.push({ id: uid(), len, ang: d.ang, t: d.t || 250 }); });
-  S.draft = { len: NaN, ang: normAng(d.ang + 90), t: d.t };
+  if (fromStart(r)) {
+    // стена преди първата: чертае се от зелената точка навън, пази се в посоката на обхождане
+    change(() => {
+      r.ox = (r.ox || 0) + len * Math.cos(rad(d.ang)); r.oy = (r.oy || 0) + len * Math.sin(rad(d.ang));
+      r.walls.unshift({ id: uid(), len, ang: normAng(d.ang + 180), t: d.t || 250 });
+    });
+    S.draft = { len: NaN, ang: normAng(d.ang - 90), t: d.t };
+  } else {
+    change(() => { r.walls.push({ id: uid(), len, ang: d.ang, t: d.t || 250 }); });
+    S.draft = { len: NaN, ang: normAng(d.ang + 90), t: d.t };
+  }
   renderPanel(); drawRoom(); autoPan();
   setTimeout(() => $('#d_len')?.focus(), 30);
 }
 function autoPan() {
   // ако краят излезе извън екрана, нагласи изгледа
-  const r = room(); const g = geo(r); const cv = $('#cv'); const v = S.view; const e = g.pts[g.pts.length - 1];
+  const r = room(); const g = geo(r); const cv = $('#cv'); const v = S.view; const e = fromStart(r) ? g.pts[0] : g.pts[g.pts.length - 1];
   const x = X(e, v), y = Y(e, v);
   if (x < 30 || y < 30 || x > cv.clientWidth - 30 || y > cv.clientHeight - 30) fitView(true);
 }
 function removeLastWall() {
   const r = room(); if (!r.walls.length) return;
-  change(() => { const w = r.walls.pop(); r.openings = (r.openings || []).filter(o => o.wallId !== w.id); });
+  if (fromStart(r)) {
+    change(() => { const w = r.walls.shift(); r.ox = (r.ox || 0) + w.len * Math.cos(rad(w.ang)); r.oy = (r.oy || 0) + w.len * Math.sin(rad(w.ang)); r.openings = (r.openings || []).filter(o => o.wallId !== w.id); });
+  } else {
+    change(() => { const w = r.walls.pop(); r.openings = (r.openings || []).filter(o => o.wallId !== w.id); });
+  }
   S.draft = null; renderPanel();
 }
 function closeRoom() {
