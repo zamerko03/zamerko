@@ -110,7 +110,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-ser
 <script>
 "use strict";
 /* ============ Zamerko: ядро ============ */
-const VERSION = '0.5.1';
+const VERSION = '0.6.0';
 const STORE_KEY = 'zamerko.db.v1';
 
 // ---------- помощни ----------
@@ -478,7 +478,7 @@ function thickOptions(sel) {
   const o = THICK.map((x, i) => { const on = !found && x.t === sel; if (on) found = true; return `<option value="${x.t}" ${on ? 'selected' : ''}>${x.n} см</option>`; }).join('');
   return o + (found ? '' : `<option value="${sel}" selected>Своя: ${fmtLen(sel)}</option>`);
 }
-function openRoom(id) { S.rid = id; S.sel = null; S.draft = null; S.drawAt = null; S.view = null; go('room'); }
+function openRoom(id) { S.rid = id; S.sel = null; S.draft = null; S.drawAt = null; S.free = null; S.pick = false; S.cut = null; S.view = null; go('room'); }
 
 // ---------- модален прозорец ----------
 function modal(html, after) {
@@ -524,7 +524,7 @@ function roomSVG(r, v, opt = {}) {
   }
   // стени
   g.W.forEach(w => {
-    const isSel = active && sel?.type === 'wall' && (sel.id === w.w.id || S.multi?.includes(w.w.id));
+    const isSel = active && ((sel?.type === 'wall' && (sel.id === w.w.id || S.multi?.includes(w.w.id))) || S.cut?.id === w.w.id);
     const fill = opt.mini ? '#5b6472' : (active ? (isSel ? 'var(--wallsel)' : 'var(--wall)') : '#9aa3af');
     out += `<polygon points="${[w.a, w.b, w.ob, w.oa].map(p => P(p, v)).join(' ')}" fill="${fill}" stroke="${fill}" stroke-width="0.5" ${w.w.auto && active ? 'fill-opacity="0.85"' : ''}/>`;
   });
@@ -532,7 +532,7 @@ function roomSVG(r, v, opt = {}) {
   (r.inner || []).forEach(q => {
     const n = { x: q.nx, y: q.ny }; const a = { x: q.x1, y: q.y1 }, b = { x: q.x2, y: q.y2 };
     const oa = { x: a.x + n.x * q.t, y: a.y + n.y * q.t }, ob = { x: b.x + n.x * q.t, y: b.y + n.y * q.t };
-    const isSel = active && sel?.type === 'inner' && sel.id === q.id;
+    const isSel = active && ((sel?.type === 'inner' && sel.id === q.id) || S.cut?.id === q.id);
     const fill = opt.mini ? '#5b6472' : active ? (isSel ? 'var(--wallsel)' : '#6b7480') : '#9aa3af';
     out += `<polygon points="${[a, b, ob, oa].map(p => P(p, v)).join(' ')}" fill="${fill}"/>`;
     if (active && !opt.mini) {
@@ -583,7 +583,21 @@ function roomSVG(r, v, opt = {}) {
       }
     }
     // ъглови точки: докосване = чертай оттук, задържане и плъзгане = мести ъгъла
-    const nV = r.closed ? g.W.length : g.pts.length; const k0 = drawIdx(r); const drawing = !S.sel && (!r.closed || S.drawAt != null);
+    const nV = r.closed ? g.W.length : g.pts.length; const k0 = drawIdx(r); const drawing = !S.sel && !S.free && !S.pick && (!r.closed || S.drawAt != null);
+    // точки в средата на всяка стена: плъзгане мести стената успоредно
+    g.W.forEach(w => { if (sel?.type === 'wall' && sel.id === w.w.id) return; const c = { x: (w.a.x + w.b.x) / 2 + w.n.x * w.t / 2, y: (w.a.y + w.b.y) / 2 + w.n.y * w.t / 2 };
+      out += `<rect x="${X(c, v) - 5}" y="${Y(c, v) - 5}" width="10" height="10" rx="2" fill="#fff" stroke="#1f6feb" stroke-width="2"/><circle cx="${X(c, v)}" cy="${Y(c, v)}" r="18" fill="transparent" data-mid="w:${w.w.id}"/>`; });
+    (r.inner || []).forEach(q => {
+      const c = { x: (q.x1 + q.x2) / 2 + q.nx * q.t / 2, y: (q.y1 + q.y2) / 2 + q.ny * q.t / 2 };
+      out += `<rect x="${X(c, v) - 5}" y="${Y(c, v) - 5}" width="10" height="10" rx="2" fill="#fff" stroke="#1f6feb" stroke-width="2"/><circle cx="${X(c, v)}" cy="${Y(c, v)}" r="18" fill="transparent" data-mid="i:${q.id}"/>`;
+      [[q.x1, q.y1, 1], [q.x2, q.y2, 2]].forEach(([x, y, e]) => { const pp = { x, y }; const act = S.free && Math.hypot(S.free.x - x, S.free.y - y) < 1;
+        out += `<circle cx="${X(pp, v)}" cy="${Y(pp, v)}" r="${act ? 11 : 7}" fill="${act ? '#1f6feb' : '#fff'}" stroke="#1f6feb" stroke-width="2.5"/><circle cx="${X(pp, v)}" cy="${Y(pp, v)}" r="22" fill="transparent" data-ip="${q.id}|${e}"/>`; });
+    });
+    if (S.free) {
+      const pe = S.free; out += `<circle cx="${X(pe, v)}" cy="${Y(pe, v)}" r="11" fill="#1f6feb" stroke="#fff" stroke-width="3" pointer-events="none"/>`;
+      if (S.draft) { const L = S.draft.len > 0 ? S.draft.len : 40 / v.s; const b = { x: pe.x + L * Math.cos(rad(S.draft.ang)), y: pe.y + L * Math.sin(rad(S.draft.ang)) };
+        out += `<line x1="${X(pe, v)}" y1="${Y(pe, v)}" x2="${X(b, v)}" y2="${Y(b, v)}" stroke="#1f6feb" stroke-width="3" ${S.draft.len > 0 ? 'stroke-dasharray="6 5"' : 'marker-end="url(#arr)"'} pointer-events="none"/>`; }
+    }
     for (let k = 0; k < nV; k++) {
       const p = g.pts[k]; const act = drawing && k === k0;
       if (!r.closed && k === 0 && !act) out += `<circle cx="${X(p, v)}" cy="${Y(p, v)}" r="7" fill="#15803d" stroke="#fff" stroke-width="2"/>`;
@@ -702,6 +716,8 @@ function setupPanZoom(cv) {
   cv.addEventListener('pointerdown', e => {
     cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pts.size === 1) {
+      const md = e.target?.closest?.('[data-mid]'), ip = e.target?.closest?.('[data-ip]');
+      if (md || ip) { const r = room(); start = { x: e.clientX, y: e.clientY, pt: { md: md?.dataset.mid, ip: ip?.dataset.ip, orig: JSON.stringify(r), snap: JSON.stringify(proj()) } }; moved = false; return; }
       const vt = e.target?.closest?.('[data-vtx]');
       if (vt) { const r = room(); const k = +vt.dataset.vtx; const g = geo(r);
         start = { x: e.clientX, y: e.clientY, vtx: { k, P0: { ...g.pts[k] }, orig: JSON.stringify(r), snap: JSON.stringify(proj()), nb: [k > 0 ? g.pts[k - 1] : (r.closed ? g.pts[r.walls.length - 1] : null), r.closed || k < r.walls.length ? g.pts[(k + 1) % (r.closed ? r.walls.length : g.pts.length)] : null].filter(Boolean).map(q => ({ ...q })) } }; moved = false; return; }
@@ -717,6 +733,21 @@ function setupPanZoom(cv) {
   });
   cv.addEventListener('pointermove', e => {
     if (!pts.has(e.pointerId) || !start) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (start.pt) {
+      const T = start.pt; const dxp = e.clientX - start.x, dyp = e.clientY - start.y;
+      if (!moved && Math.hypot(dxp, dyp) < 8) return; moved = true;
+      const sc = S.view.s; const dx = dxp / sc, dy = -dyp / sc; const r0 = JSON.parse(T.orig); let r1;
+      if (T.md) {
+        const [kind, id] = T.md.split(':');
+        if (kind === 'w') { const i = r0.walls.findIndex(w => w.id === id); const gw = geo(r0).W[i]; const d = Math.round((dx * gw.n.x + dy * gw.n.y) / 10) * 10; r1 = shiftWall(r0, i, d); }
+        else { const q = r0.inner.find(x => x.id === id); const d = Math.round((dx * q.nx + dy * q.ny) / 10) * 10; r1 = shiftInner(r0, id, d); }
+      } else {
+        const [id, e2] = T.ip.split('|'); const q = r0.inner.find(x => x.id === id);
+        const p0 = e2 === '1' ? { x: q.x1, y: q.y1 } : { x: q.x2, y: q.y2 };
+        const p = snapPoint(r0, { x: p0.x + dx, y: p0.y + dy }, 14 / sc, p0); r1 = moveInnerPt(r0, p0, p); T.p0 = p0; T.np = p;
+      }
+      Object.assign(room(), r1); T.did = true; drawRoom(); return;
+    }
     if (start.vtx) {
       const V = start.vtx; const dxp = e.clientX - start.x, dyp = e.clientY - start.y;
       if (!moved && Math.hypot(dxp, dyp) < 8) return; moved = true;
@@ -744,10 +775,16 @@ function setupPanZoom(cv) {
   });
   const end = e => {
     if (!pts.has(e.pointerId)) return; pts.delete(e.pointerId);
+    if (start?.pt) {
+      const T = start.pt; start = null; pts.clear();
+      if (moved && T.did) { if (S.free && T.p0 && Math.hypot(S.free.x - T.p0.x, S.free.y - T.p0.y) < 1) S.free = { ...T.np }; HIST.undo.push(T.snap); HIST.redo = []; clampOps(room()); proj().updated = Date.now(); saveDB(); header(); drawRoom(); renderPanel(); return; }
+      if (T.md) { const [kind, id] = T.md.split(':'); S.multi = null; S.free = null; S.pick = false; S.sel = { type: kind === 'w' ? 'wall' : 'inner', id }; drawRoom(); renderPanel(); return; }
+      const [id, e2] = T.ip.split('|'); const q = room().inner.find(x => x.id === id); startFree(e2 === '1' ? { x: q.x1, y: q.y1 } : { x: q.x2, y: q.y2 }); return;
+    }
     if (start?.vtx) {
       const V = start.vtx; start = null; pts.clear();
       if (moved && V.did) { HIST.undo.push(V.snap); HIST.redo = []; clampOps(room()); proj().updated = Date.now(); saveDB(); header(); drawRoom(); renderPanel(); }
-      else setDrawAt(V.k);
+      else { S.free = null; S.pick = false; setDrawAt(V.k); }
       return;
     }
     if (start?.drag) {
@@ -761,7 +798,10 @@ function setupPanZoom(cv) {
       if (!moved && start && !start.pinch) {
         const t = document.elementFromPoint(e.clientX, e.clientY);
         const now = Date.now(); const dbl = now - lastTap < 350 && t === lastTapTarget; lastTap = now; lastTapTarget = t;
-        onCanvasTap(t, dbl);
+        if (S.cut) { const rect = cv.getBoundingClientRect(); const v = S.view; const wp = { x: (e.clientX - rect.left - v.tx) / v.s, y: -(e.clientY - rect.top - v.ty) / v.s };
+          const gw = geo(room()).AW.find(x => x.w.id === S.cut.id); if (gw) { const t = (wp.x - gw.a.x) * gw.u.x + (wp.y - gw.a.y) * gw.u.y; if (t > 5 && t < gw.len - 5) doSplit(S.cut.kind, S.cut.id, t); else toast('Докосни по самата стена'); } }
+        else if (S.pick) { const rect = cv.getBoundingClientRect(); const v = S.view; const wp = { x: (e.clientX - rect.left - v.tx) / v.s, y: -(e.clientY - rect.top - v.ty) / v.s }; startFree(snapPoint(room(), wp, 20 / v.s)); }
+        else onCanvasTap(t, dbl);
       }
       start = null;
     } else if (pts.size === 1) { const [a] = [...pts.values()]; start = { x: a.x, y: a.y, tx: S.view.tx, ty: S.view.ty }; }
@@ -772,7 +812,7 @@ function setupPanZoom(cv) {
 }
 function onCanvasTap(t, dbl) {
   const op = t?.closest?.('[data-op]'), wl = t?.closest?.('[data-wall]'), inn = t?.closest?.('[data-inner]');
-  S.multi = null;
+  S.multi = null; S.free = null; S.pick = false;
   if (op) { S.sel = { type: 'op', id: op.dataset.op }; }
   else if (inn) { S.sel = { type: 'inner', id: inn.dataset.inner }; }
   else if (wl) {
@@ -857,7 +897,7 @@ function innerPanel(r, q) {
       <button class="btn sec" onclick="addOpening('niche')">＋ Проход</button>
     </div>
     ${(r.openings || []).filter(o => o.wallId === q.id).length ? `<p class="note">На стената: ${(r.openings || []).filter(o => o.wallId === q.id).map(o => `<a href="#" onclick="S.sel={type:'op',id:'${o.id}'};drawRoom();renderPanel();return false">${OP_TYPES[o.type]} ${fmtLen(o.w, false)}×${fmtLen(o.h, false)}</a>`).join(', ')}</p>` : ''}
-    <div class="actions"><button class="btn ghost" onclick="openElev('${q.id}')">▭ Изглед</button><button class="btn ghost" onclick="setInner('flip',1)">⇄ Обърни дебелината</button><button class="btn danger" onclick="delInner()">Изтрий</button></div>`;
+    <div class="actions"><button class="btn ghost" onclick="openElev('${q.id}')">▭ Изглед</button><button class="btn ghost" onclick="splitWall()">✂ Раздели</button><button class="btn ghost" onclick="setInner('flip',1)">⇄ Обърни</button><button class="btn danger" onclick="delInner()">Изтрий</button></div>`;
 }
 function setInner(k, v) { const r = room(); const q = findSel(); change(() => { if (k === 'flip') { q.nx = -q.nx; q.ny = -q.ny; } else q[k] = v; }); }
 function delInner() { const r = room(); const q = findSel(); change(() => { r.inner = r.inner.filter(x => x.id !== q.id); r.openings = (r.openings || []).filter(o => o.wallId !== q.id); S.sel = null; }); }
@@ -883,6 +923,61 @@ function extendOnly() {
   S.draft = null; fitView(true);
   toast('Стената е удължена. Продължи да чертаеш от края ѝ.');
 }
+function startPick() { S.pick = true; S.free = null; S.sel = null; S.multi = null; S.draft = null; renderPanel(); drawRoom(); }
+function startFree(p) { S.free = { x: p.x, y: p.y }; S.pick = false; S.sel = null; S.multi = null; S.draft = null; renderPanel(); drawRoom(); }
+function endFree() { S.free = null; S.draft = null; render(); }
+// Прилепване: към ъгли и краища на стени, после към линията на стена, иначе към 1 см
+function snapPoint(r, p, tol, self) {
+  const g = geo(r); const cand = [...g.pts.slice(0, r.closed ? g.W.length : g.pts.length)];
+  (r.inner || []).forEach(q => { cand.push({ x: q.x1, y: q.y1 }, { x: q.x2, y: q.y2 }); });
+  let best = null, bd = tol;
+  cand.forEach(c => { if (self && Math.hypot(c.x - self.x, c.y - self.y) < 1) return; const d = Math.hypot(c.x - p.x, c.y - p.y); if (d < bd) { bd = d; best = c; } });
+  if (best) return { x: best.x, y: best.y };
+  g.AW.forEach(w => { const t = clamp((p.x - w.a.x) * w.u.x + (p.y - w.a.y) * w.u.y, 0, w.len); const q = { x: w.a.x + w.u.x * t, y: w.a.y + w.u.y * t }; const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = { x: w.a.x + w.u.x * Math.round(t / 10) * 10, y: w.a.y + w.u.y * Math.round(t / 10) * 10 }; } });
+  if (best) return best;
+  return { x: Math.round(p.x / 10) * 10, y: Math.round(p.y / 10) * 10 };
+}
+// Мести точка на вътрешна стена (и всички вътрешни стени, закачени в нея)
+function moveInnerPt(r, p0, p) {
+  (r.inner || []).forEach(q => {
+    if (Math.hypot(q.x1 - p0.x, q.y1 - p0.y) < 1) { q.x1 = p.x; q.y1 = p.y; }
+    if (Math.hypot(q.x2 - p0.x, q.y2 - p0.y) < 1) { q.x2 = p.x; q.y2 = p.y; }
+  });
+  (r.inner || []).forEach(q => { const L = Math.hypot(q.x2 - q.x1, q.y2 - q.y1); if (L > 1) { const ux = (q.x2 - q.x1) / L, uy = (q.y2 - q.y1) / L; const s = (q.nx * uy - q.ny * ux) >= 0 ? 1 : -1; q.nx = s * uy; q.ny = -s * ux; } });
+  return r;
+}
+function shiftInner(r, id, d) {
+  const q = r.inner.find(x => x.id === id); if (!d) return r;
+  const a = { x: q.x1, y: q.y1 }, b = { x: q.x2, y: q.y2 }; const s = { x: q.nx * d, y: q.ny * d };
+  moveInnerPt(r, b, { x: b.x + s.x, y: b.y + s.y }); moveInnerPt(r, a, { x: a.x + s.x, y: a.y + s.y });
+  return r;
+}
+function freePanel(r) {
+  if (!S.draft) S.draft = { len: NaN, ang: 0, t: r.defT || 250 };
+  const d = S.draft; const u = UL[DB.settings.units];
+  return `<h3>Нова стена<span class="muted" style="font-weight:400;font-size:13px">от избраната точка</span><button class="btn sec" style="min-height:34px;margin-left:auto" onclick="endFree()">Готово</button></h3>
+    <p class="note" style="margin-top:-4px">Стената е отделна (вътрешна) и не мести другите. Следващата продължава от края ѝ. Докосни друга точка, за да започнеш оттам.</p>
+    <div class="row" style="align-items:stretch">
+      <div style="flex:1.1">
+        <label class="f" style="margin-bottom:6px"><span>Дължина (${u})</span><input class="inp big" id="d_len" inputmode="decimal" enterkeyhint="next" placeholder="0" value="${d.len > 0 ? inLen(d.len) : ''}" autocomplete="off"></label>
+        <label class="f" style="margin-bottom:0"><span>Дебелина</span><select class="inp" onchange="S.draft.t=+this.value">${thickOptions(d.t)}</select></label>
+      </div>
+      <div style="flex:1">
+        <span style="display:block;font-size:13px;color:var(--muted);margin-bottom:3px">Посока</span>
+        <div class="dirs">${DIRS.map(x => x ? `<button class="${Math.abs(d.ang - x[0]) < .01 ? 'on' : ''}" onclick="setDraftAng(${x[0]})">${x[1]}</button>` : `<div class="ang"><input inputmode="decimal" value="${trimZeros(fmtNum(d.ang, 1))}" onchange="setDraftAng(parseNum(this.value))"><span>°</span></div>`).join('')}</div>
+      </div>
+    </div>
+    <div class="actions"><button class="btn" style="flex:2" onclick="addFreeWall()">＋ Добави стена</button><button class="btn ghost" onclick="startPick()">⌖ Друга точка</button></div>`;
+}
+function addFreeWall() {
+  const r = room(); const li = $('#d_len'); const len = parseLen(li?.value);
+  if (!(len > 0)) { toast('Въведи дължина на стената'); li?.focus(); return; }
+  const d = S.draft; const a = S.free; const ux = Math.cos(rad(d.ang)), uy = Math.sin(rad(d.ang));
+  const b = { x: Math.round((a.x + ux * len) * 10) / 10, y: Math.round((a.y + uy * len) * 10) / 10 };
+  change(() => { r.inner = r.inner || []; r.inner.push({ id: uid(), x1: a.x, y1: a.y, x2: b.x, y2: b.y, nx: uy, ny: -ux, t: d.t || 250 }); });
+  S.free = b; S.draft = { len: NaN, ang: normAng(d.ang + 90), t: d.t };
+  renderPanel(); drawRoom(); setTimeout(() => $('#d_len')?.focus(), 30);
+}
 function findSel() {
   const r = room(); if (!r || !S.sel) return null;
   if (S.sel.type === 'wall') return r.walls.find(w => w.id === S.sel.id);
@@ -899,12 +994,15 @@ function renderPanel() {
   else if (S.sel?.type === 'wall' && sel) pn.innerHTML = wallPanel(r, sel);
   else if (S.sel?.type === 'op' && sel) pn.innerHTML = opPanel(r, sel);
   else if (S.sel?.type === 'inner' && sel) pn.innerHTML = innerPanel(r, sel);
+  else if (S.cut) pn.innerHTML = `<h3>Раздели стената<button class="x" onclick="S.cut=null;render()">×</button></h3><p>Докосни мястото по маркираната стена, където да се раздели.</p><div class="actions"><button class="btn ghost" onclick="S.cut=null;render()">Откажи</button></div>`;
+  else if (S.pick) pn.innerHTML = `<h3>Стена от точка<button class="x" onclick="S.pick=false;render()">×</button></h3><p>Докосни място в чертежа, откъдето да започне новата стена. Точката прилепва към ъгли и стени наблизо.</p><div class="actions"><button class="btn ghost" onclick="S.pick=false;render()">Откажи</button></div>`;
+  else if (S.free) pn.innerHTML = freePanel(r);
   else if (!r.closed || S.drawAt != null) pn.innerHTML = drawPanel(r);
   else pn.innerHTML = roomPanel(r);
   // ако панелът промени размера на чертежа, нагласи изгледа, за да се вижда цялата стая
   const cv = $('#cv'); if (cv) { const h = cv.clientHeight; if (S.cvH && Math.abs(h - S.cvH) > 20) fitView(true); S.cvH = h; }
-  if (!S.sel && (!r.closed || S.drawAt != null)) {
-    const li = $('#d_len'); if (li) { li.addEventListener('input', () => { S.draft.len = parseLen(li.value); drawRoom(); }); li.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWall(); } }); }
+  if (!S.sel && (S.free || !r.closed || S.drawAt != null)) {
+    const li = $('#d_len'); if (li) { li.addEventListener('input', () => { S.draft.len = parseLen(li.value); drawRoom(); }); li.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); S.free ? addFreeWall() : addWall(); } }); }
   }
 }
 // Точката, от която се чертае: индекс на ъгъл. null = краят (при отворена стая)
@@ -941,6 +1039,7 @@ function drawPanel(r) {
     </div>
     <div class="actions">
       <button class="btn" style="flex:2" onclick="addWall()">＋ Добави стена</button>
+      <button class="btn ghost" onclick="startPick()">⌖ Стена от точка</button>
       ${r.closed ? '' : `<button class="btn sec" onclick="closeRoom()" ${n >= 2 ? '' : 'disabled'}>⟲ Затвори стаята</button>`}
     </div>
     ${n ? `<div class="actions"><button class="btn ghost" onclick="removeLastWall()" ${r.closed && k === 0 ? 'disabled' : ''}>⌫ Махни ${isPrepend(r) ? 'първата стена' : (!r.closed && k === n) ? 'последната стена' : `стена ${k}`}</button><button class="btn ghost" onclick="roomSettings()">Помещение…</button></div>` : `<div class="actions"><button class="btn ghost" onclick="roomSettings()">Помещение…</button></div>`}
@@ -1037,7 +1136,7 @@ function roomPanel(r) {
     <div><b>${fmtNum(s.wallGross, 2)}</b><small>стени бруто, м²</small></div><div><b>${fmtNum(s.opsDed, 2)}</b><small>отвори, м²</small></div><div><b>${fmtNum(s.wallNet, 2)}</b><small>стени нето, м²</small></div></div>
     <div class="actions"><button class="btn" style="flex:2" onclick="openFin()">Покрития: ${['floor', 'wall', 'ceil'].map(k => SURF[k].toLowerCase() + ' ' + ((r.fin?.[k] || []).length || '–')).join(', ')}</button></div>
     <p class="note">Докосни стена, за да я промениш или да добавиш врата или прозорец. Двойно докосване отваря изгледа на стената.</p>
-    <div class="actions"><button class="btn ghost" onclick="roomSettings()">Помещение…</button><button class="btn ghost" onclick="reopenRoom()">Отвори контура</button></div>`;
+    <div class="actions"><button class="btn ghost" onclick="startPick()">⌖ Стена от точка</button><button class="btn ghost" onclick="roomSettings()">Помещение…</button><button class="btn ghost" onclick="reopenRoom()">Отвори контура</button></div>`;
 }
 function reopenRoom() {
   const r = room();
@@ -1101,7 +1200,7 @@ function wallPanel(r, w) {
     ${ops.length ? `<p class="note">На стената: ${ops.map(o => `<a href="#" onclick="S.sel={type:'op',id:'${o.id}'};drawRoom();renderPanel();return false">${OP_TYPES[o.type]} ${fmtLen(o.w, false)}×${fmtLen(o.h, false)}</a>`).join(', ')}</p>` : ''}
     <div class="actions">
       <button class="btn ghost" onclick="openElev('${w.id}')">▭ Изглед на стената</button>
-      <button class="btn ghost" onclick="splitWall()" ${w.auto ? 'disabled' : ''}>✂ Раздели</button>
+      <button class="btn ghost" onclick="splitWall()">✂ Раздели</button>
       <button class="btn danger" onclick="deleteWall()">Изтрий</button>
     </div>
     <p class="note">Задръж друга стена, за да избереш няколко наведнъж. Хвани синята точка в средата на стената и я плъзни, за да я преместиш. Съседните стени се удължават или скъсяват сами. Промяна на дължината тук мести следващите стени заедно с нея.${r.closed ? ' Затварящата стена се нагласява сама.' : ''}</p>`;
@@ -1116,24 +1215,42 @@ function clampOps(r) {
   (r.openings || []).forEach(o => { const w = g.AW.find(x => x.w.id === o.wallId); if (!w) return; if (o.w > w.len) o.w = Math.floor(w.len); o.off = clamp(o.off, 0, Math.max(0, w.len - o.w)); });
 }
 function splitWall() {
-  const r = room(); const w = findSel(); const i = r.walls.indexOf(w); const g = geo(r);
-  const half = Math.round(g.W[i].len / 2);
-  modal(`<h3>Раздели стена ${i + 1}</h3>
-    <label class="f"><span>Дължина на първата част (${UL[DB.settings.units]})</span><input class="inp big" id="m_sp" inputmode="decimal" value="${inLen(half)}"></label>
-    <p class="note">Общо: ${fmtLen(g.W[i].len)}. Втората част получава останалото. След това можеш да смениш посоката или дебелината на всяка част поотделно.</p>
+  const r = room(); const w = findSel(); const isIn = S.sel.type === 'inner'; const g = geo(r); const gw = g.AW.find(x => x.w.id === w.id);
+  const L = gw.len; const half = Math.round(L / 2); const name = isIn ? 'вътрешната стена' : 'стена ' + (r.walls.indexOf(w) + 1);
+  modal(`<h3>Раздели ${name}</h3>
+    <button class="btn block" id="m_tap" style="margin-bottom:12px">☝ Посочи мястото с пръст</button>
+    <label class="f"><span>или въведи разстояние от началото на стената (${UL[DB.settings.units]})</span><input class="inp big" id="m_sp" inputmode="decimal" value="${inLen(half)}"></label>
+    <p class="note">Общо: ${fmtLen(L)}. Втората част получава останалото. После всяка част се променя поотделно.</p>
     <div class="row"><button class="btn ghost" onclick="closeModal()">Откажи</button><button class="btn" id="m_ok">Раздели</button></div>`, () => {
+    $('#m_tap').onclick = () => { closeModal(); S.cut = { kind: isIn ? 'i' : 'w', id: w.id }; S.sel = null; renderPanel(); drawRoom(); };
     $('#m_ok').onclick = () => {
-      const a = parseLen($('#m_sp').value); const L = g.W[i].len;
-      if (!(a > 0 && a < L)) { toast('Първата част трябва да е по-къса от стената'); return; }
-      closeModal();
-      change(() => {
-        const n = { id: uid(), len: L - a, ang: w.ang, t: w.t, kind: w.kind };
-        w.len = a; r.walls.splice(i + 1, 0, n);
-        (r.openings || []).forEach(o => { if (o.wallId === w.id && o.off >= a) { o.wallId = n.id; o.off -= a; } });
-        clampOps(r);
-      });
+      const a = parseLen($('#m_sp').value);
+      if (!(a > 0 && a < L)) { toast('Мястото трябва да е вътре в стената'); return; }
+      closeModal(); doSplit(isIn ? 'i' : 'w', w.id, a);
     };
   });
+}
+function doSplit(kind, id, a) {
+  const r = room(); a = Math.round(a / 10) * 10;
+  change(() => {
+    if (kind === 'w') {
+      const i = r.walls.findIndex(x => x.id === id); const w = r.walls[i]; const L = geo(r).W[i].len;
+      if (!(a > 0 && a < L)) return;
+      const n = { id: uid(), len: L - a, ang: w.ang, t: w.t, tn: w.tn, kind: w.kind };
+      if (w.auto) { syncAuto(r); delete w.auto; n.auto = true; }
+      w.len = a; r.walls.splice(i + 1, 0, n);
+      (r.openings || []).forEach(o => { if (o.wallId === id && o.off >= a) { o.wallId = n.id; o.off -= a; } });
+      S.sel = { type: 'wall', id: n.id };
+    } else {
+      const q = r.inner.find(x => x.id === id); const L = Math.hypot(q.x2 - q.x1, q.y2 - q.y1); if (!(a > 0 && a < L)) return;
+      const ux = (q.x2 - q.x1) / L, uy = (q.y2 - q.y1) / L; const m = { x: q.x1 + ux * a, y: q.y1 + uy * a };
+      const n = { ...q, id: uid(), x1: m.x, y1: m.y }; q.x2 = m.x; q.y2 = m.y; r.inner.push(n);
+      (r.openings || []).forEach(o => { if (o.wallId === id && o.off >= a) { o.wallId = n.id; o.off -= a; } });
+      S.sel = { type: 'inner', id: n.id };
+    }
+    clampOps(r);
+  });
+  S.cut = null; toast('Стената е разделена на две');
 }
 function deleteWall() {
   const r = room(); const w = findSel(); const i = r.walls.indexOf(w);
