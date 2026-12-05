@@ -110,7 +110,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-ser
 <script>
 "use strict";
 /* ============ Zamerko: ядро ============ */
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const STORE_KEY = 'zamerko.db.v1';
 
 // ---------- помощни ----------
@@ -249,12 +249,19 @@ function geo(r) {
     if (prev) { const c = isect(outer(prev, false), prev.u, g.oa, g.u); if (c && Math.hypot(c.x - g.a.x, c.y - g.a.y) < 4 * Math.max(g.t, prev.t) + 1) g.oa = c; }
     if (next) { const c = isect(g.ob, g.u, outer(next, false), next.u); if (c && Math.hypot(c.x - g.b.x, c.y - g.b.y) < 4 * Math.max(g.t, next.t) + 1) g.ob = c; }
   });
+  W.forEach(x => { x.ccw = ccw; });
+  const I = (r.inner || []).map(q => {
+    const a = { x: q.x1, y: q.y1 }, b = { x: q.x2, y: q.y2 }; const len = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const u = { x: (b.x - a.x) / len, y: (b.y - a.y) / len }; const nn = { x: q.nx, y: q.ny };
+    return { w: q, inner: true, a, b, len, ang: normAng(deg(Math.atan2(u.y, u.x))), t: q.t, u, n: nn, ccw: Math.abs(nn.x - u.y) < 1e-6 && Math.abs(nn.y + u.x) < 1e-6 };
+  });
+  const AW = W.concat(I);
   let area = null;
   if (r.closed && n >= 3) area = Math.abs(sa) / 2 / 1e6; // м²
   const perim = W.reduce((s, g) => s + g.len, 0);
   const end = pts[pts.length - 1];
   const gap = n ? Math.hypot(end.x - pts[0].x, end.y - pts[0].y) : 0;
-  return { pts, W, ccw, area, perim, gap };
+  return { pts, W, AW, ccw, area, perim, gap };
 }
 function centroid(pts) {
   let a = 0, cx = 0, cy = 0; const n = pts.length;
@@ -300,7 +307,7 @@ function header() {
   let back = '', title = 'Zamerko';
   if (S.screen === 'project') { back = `<button class="hb" onclick="go('home')" aria-label="Назад">‹</button>`; title = proj()?.name; }
   if (S.screen === 'room') { back = `<button class="hb" onclick="go('project')" aria-label="Назад">‹</button>`; title = room()?.name; }
-  if (S.screen === 'elev') { back = `<button class="hb" onclick="go('room')" aria-label="Назад">‹</button>`; const r = room(); title = (r?.name || '') + ' · Стена ' + ((S.elevWallIdx ?? 0) + 1); }
+  if (S.screen === 'elev') { back = `<button class="hb" onclick="go('room')" aria-label="Назад">‹</button>`; const r = room(); title = (r?.name || '') + ' · ' + (S.elevWallIdx >= 0 ? 'Стена ' + (S.elevWallIdx + 1) : 'Вътрешна стена'); }
   if (S.screen === 'settings') { back = `<button class="hb" onclick="go(S.prevScreen||'home')" aria-label="Назад">‹</button>`; title = 'Настройки'; }
   if (S.screen === 'fin') { back = `<button class="hb" onclick="go('room')" aria-label="Назад">‹</button>`; title = (room()?.name || '') + ' · Покрития'; }
   if (S.screen === 'qty') { back = `<button class="hb" onclick="go('project')" aria-label="Назад">‹</button>`; title = 'Количествена сметка'; }
@@ -538,7 +545,7 @@ function roomSVG(r, v, opt = {}) {
   });
   // отвори
   (r.openings || []).forEach(o => {
-    const w = g.W.find(x => x.w.id === o.wallId); if (!w) return;
+    const w = g.AW.find(x => x.w.id === o.wallId); if (!w) return;
     out += openingSVG(o, w, v, active && sel?.type === 'op' && sel.id === o.id, g.ccw, opt.mini);
   });
   // коти и номера
@@ -559,7 +566,7 @@ function roomSVG(r, v, opt = {}) {
       out += `<line x1="${X(c1, v)}" y1="${Y(c1, v)}" x2="${X(c2, v)}" y2="${Y(c2, v)}" stroke="transparent" stroke-width="${Math.max(26, w.t * v.s)}" data-wall="${w.w.id}"/>`;
     });
     (r.openings || []).forEach(o => {
-      const w = g.W.find(x => x.w.id === o.wallId); if (!w) return;
+      const w = g.AW.find(x => x.w.id === o.wallId); if (!w) return;
       const p1 = { x: w.a.x + w.u.x * o.off + w.n.x * w.t / 2, y: w.a.y + w.u.y * o.off + w.n.y * w.t / 2 };
       const p2 = { x: p1.x + w.u.x * o.w, y: p1.y + w.u.y * o.w };
       out += `<line x1="${X(p1, v)}" y1="${Y(p1, v)}" x2="${X(p2, v)}" y2="${Y(p2, v)}" stroke="transparent" stroke-width="${Math.max(30, w.t * v.s + 10)}" data-op="${o.id}"/>`;
@@ -802,11 +809,12 @@ function multiPanel(r) {
   const sameT = ws.every(w => w.t === ws[0].t) ? ws[0].t : null; const sameK = ws.every(w => (w.kind || 'partition') === (ws[0].kind || 'partition')) ? (ws[0].kind || 'partition') : null;
   return `<h3>Избрани стени: ${nums.join(', ')}<button class="x" onclick="S.sel=null;S.multi=null;drawRoom();renderPanel()">×</button></h3>
     <p class="note" style="margin-top:-4px">Обща дължина ${fmtLen(tot)}. Задръж друга стена, за да я добавиш или махнеш от избора.</p>
-    <label class="f"><span>Дебелина за всички</span><div class="chips">${THICK.slice(0, 7).map(x => `<button class="chip ${x.t === sameT ? 'on' : ''}" onclick="setMulti('t',${x.t})">${x.n}</button>`).join('')}<button class="chip ${sameT === 100 ? 'on' : ''}" onclick="setMulti('t',100)">ГК 10</button><button class="chip ${sameT === 125 ? 'on' : ''}" onclick="setMulti('t',125)">ГК 12,5</button></div></label>
+    <label class="f"><span>Дебелина за всички</span><div class="chips">${thickChips({ t: sameT, tn: ws.every(w => w.tn === ws[0].tn) ? ws[0].tn : undefined }, 'setMultiT')}</div></label>
     <div class="row" style="margin-bottom:8px"><input class="inp" inputmode="decimal" placeholder="своя дебелина (${UL[DB.settings.units]})" onchange="setMulti('t',parseLen(this.value))"></div>
     <div class="seg" style="margin-bottom:8px">${Object.entries(WALL_KINDS).map(([k, v]) => `<button class="${sameK === k ? 'on' : ''}" onclick="setMulti('kind','${k}')">${v}</button>`).join('')}</div>
     <div class="actions"><button class="btn danger" onclick="deleteMulti()">Изтрий избраните</button></div>`;
 }
+function setMultiT(t, tn) { const r = room(); change(() => r.walls.forEach(w => { if (S.multi.includes(w.id)) { w.t = t; w.tn = tn; } })); }
 function setMulti(k, v) {
   if (k === 't' && !(v > 0)) { renderPanel(); return; }
   const r = room(); change(() => r.walls.forEach(w => { if (S.multi.includes(w.id)) w[k] = v; }));
@@ -842,11 +850,25 @@ function innerPanel(r, q) {
   const L = Math.hypot(q.x2 - q.x1, q.y2 - q.y1);
   return `<h3>Вътрешна стена<span class="muted" style="font-weight:400;font-size:13px">${fmtLen(L)}</span><button class="x" onclick="S.sel=null;drawRoom();renderPanel()">×</button></h3>
     <p class="note" style="margin-top:-4px">Чупка или колона вътре в стаята. Площта ѝ се добавя към стените.</p>
-    <div class="chips" style="margin-bottom:8px">${THICK.slice(0, 7).map(x => `<button class="chip ${x.t === q.t ? 'on' : ''}" onclick="setInner('t',${x.t})">${x.n}</button>`).join('')}<button class="chip" onclick="setInner('t',100)">ГК 10</button></div>
-    <div class="actions"><button class="btn ghost" onclick="setInner('flip',1)">⇄ Обърни дебелината</button><button class="btn danger" onclick="delInner()">Изтрий</button></div>`;
+    <div class="chips" style="margin-bottom:8px">${thickChips(q, 'setInnerT')}</div>
+    <div class="actions">
+      <button class="btn" onclick="addOpening('door')">＋ Врата</button>
+      <button class="btn" onclick="addOpening('window')">＋ Прозорец</button>
+      <button class="btn sec" onclick="addOpening('niche')">＋ Проход</button>
+    </div>
+    ${(r.openings || []).filter(o => o.wallId === q.id).length ? `<p class="note">На стената: ${(r.openings || []).filter(o => o.wallId === q.id).map(o => `<a href="#" onclick="S.sel={type:'op',id:'${o.id}'};drawRoom();renderPanel();return false">${OP_TYPES[o.type]} ${fmtLen(o.w, false)}×${fmtLen(o.h, false)}</a>`).join(', ')}</p>` : ''}
+    <div class="actions"><button class="btn ghost" onclick="openElev('${q.id}')">▭ Изглед</button><button class="btn ghost" onclick="setInner('flip',1)">⇄ Обърни дебелината</button><button class="btn danger" onclick="delInner()">Изтрий</button></div>`;
 }
 function setInner(k, v) { const r = room(); const q = findSel(); change(() => { if (k === 'flip') { q.nx = -q.nx; q.ny = -q.ny; } else q[k] = v; }); }
-function delInner() { const r = room(); const q = findSel(); change(() => { r.inner = r.inner.filter(x => x.id !== q.id); S.sel = null; }); }
+function delInner() { const r = room(); const q = findSel(); change(() => { r.inner = r.inner.filter(x => x.id !== q.id); r.openings = (r.openings || []).filter(o => o.wallId !== q.id); S.sel = null; }); }
+function setInnerT(t, tn) { const q = findSel(); change(() => { q.t = t; q.tn = tn; }); }
+// чипове за дебелина: маркира се само избраният вид (Тухла 25 и Газобетон 25 са еднакво дебели)
+function thickChips(w, fn) {
+  const list = [...THICK.slice(0, 7), { t: 100, n: 'ГК 10' }, { t: 125, n: 'ГК 12,5' }];
+  const onName = w.tn ?? list.find(x => x.t === w.t)?.n;
+  return list.map(x => `<button class="chip ${x.n === onName && x.t === w.t ? 'on' : ''}" onclick="${fn}(${x.t},'${x.n}')">${x.n}</button>`).join('');
+}
+function setWallT(t, tn) { const r = room(); const w = findSel(); change(() => { w.t = t; w.tn = tn; clampOps(r); }); }
 function extendOnly() {
   const r = room(); const w = findSel(); const d = parseLen($('#w_ext').value);
   if (isNaN(d) || !d) { toast('Въведи с колко да се удължи (минус за скъсяване)'); return; }
@@ -1068,7 +1090,7 @@ function wallPanel(r, w) {
     </div>
     ${w.auto ? `<p class="note">Размерът на тази стена се изчислява сам, за да се затвори стаята.</p>` : ''}
     <div class="row" style="margin-bottom:8px"><input class="inp" id="w_ext" inputmode="decimal" placeholder="удължи с… (${u})" style="flex:1.4"><button class="btn sec" onclick="extendOnly()">Удължи само нея</button></div>
-    <div class="chips" style="margin-bottom:8px">${THICK.slice(0, 7).map(x => `<button class="chip ${x.t === w.t ? 'on' : ''}" onclick="setWall('t',${x.t})">${x.n}</button>`).join('')}<button class="chip" onclick="setWall('t',100)">ГК 10</button><button class="chip" onclick="setWall('t',125)">ГК 12,5</button></div>
+    <div class="chips" style="margin-bottom:8px">${thickChips(w, 'setWallT')}</div>
     <div class="seg" style="margin-bottom:8px">${Object.entries(WALL_KINDS).map(([k, v]) => `<button class="${(w.kind || 'partition') === k ? 'on' : ''}" onclick="setWall('kind','${k}')">${v}</button>`).join('')}</div>
     <div class="actions">
       <button class="btn" onclick="addOpening('door')">＋ Врата</button>
@@ -1087,11 +1109,11 @@ function wallPanel(r, w) {
 function setWall(k, v) {
   const r = room(); const w = findSel(); if (!w || (k !== 'kind' && !(v >= 0 || (k === 'ang' && !isNaN(v))))) { render(); return; }
   if ((k === 'len' || k === 't') && !(v > 0)) { toast('Стойността трябва да е над 0'); renderPanel(); return; }
-  change(() => { w[k] = k === 'ang' ? normAng(v) : v; clampOps(r); });
+  change(() => { w[k] = k === 'ang' ? normAng(v) : v; if (k === 't') delete w.tn; clampOps(r); });
 }
 function clampOps(r) {
   const g = geo(r);
-  (r.openings || []).forEach(o => { const w = g.W.find(x => x.w.id === o.wallId); if (!w) return; if (o.w > w.len) o.w = Math.floor(w.len); o.off = clamp(o.off, 0, Math.max(0, w.len - o.w)); });
+  (r.openings || []).forEach(o => { const w = g.AW.find(x => x.w.id === o.wallId); if (!w) return; if (o.w > w.len) o.w = Math.floor(w.len); o.off = clamp(o.off, 0, Math.max(0, w.len - o.w)); });
 }
 function splitWall() {
   const r = room(); const w = findSel(); const i = r.walls.indexOf(w); const g = geo(r);
@@ -1129,23 +1151,23 @@ function deleteWall() {
 
 // ---------- отвори ----------
 function addOpening(type) {
-  const r = room(); const w = findSel(); const g = geo(r); const gw = g.W.find(x => x.w.id === w.id);
+  const r = room(); const w = findSel(); const g = geo(r); const gw = g.AW.find(x => x.w.id === w.id);
   const [pw, ph] = OP_PRESETS[type][type === 'window' ? 2 : 1];
   const ow = Math.min(pw, Math.floor(gw.len));
   const o = { id: uid(), wallId: w.id, type, w: ow, h: ph, off: Math.max(0, Math.round((gw.len - ow) / 2 / 10) * 10), sill: type === 'window' ? 900 : 0, depth: type === 'window' ? 250 : 0, kind: type === 'window' ? 'normal' : 'single', swing: 'in', hinge: 'left' };
   change(() => { r.openings = r.openings || []; r.openings.push(o); S.sel = { type: 'op', id: o.id }; });
 }
 function opLeftOff(r, o) { // отстояние от левия ъгъл, гледано от стаята
-  const g = geo(r); const w = g.W.find(x => x.w.id === o.wallId);
+  const g = geo(r); const w = g.AW.find(x => x.w.id === o.wallId);
   // вътрешността отляво (ccw): гледано отвътре, началото на стената е вдясно
-  return g.ccw ? w.len - o.off - o.w : o.off;
+  return w.ccw ? w.len - o.off - o.w : o.off;
 }
-function setLeftOff(r, o, L) { const g = geo(r); const w = g.W.find(x => x.w.id === o.wallId); o.off = g.ccw ? w.len - L - o.w : L; }
+function setLeftOff(r, o, L) { const g = geo(r); const w = g.AW.find(x => x.w.id === o.wallId); o.off = w.ccw ? w.len - L - o.w : L; }
 function opPanel(r, o) {
-  const u = UL[DB.settings.units]; const g = geo(r); const gw = g.W.find(x => x.w.id === o.wallId); const wi = g.W.indexOf(gw);
+  const u = UL[DB.settings.units]; const g = geo(r); const gw = g.AW.find(x => x.w.id === o.wallId); const wi = g.W.indexOf(gw);
   const isDoor = o.type === 'door' || o.type === 'balcony';
   const left = opLeftOff(r, o); const right = gw.len - left - o.w;
-  return `<h3>${OP_TYPES[o.type]} <span class="muted" style="font-weight:400;font-size:13px">на стена ${wi + 1}</span><button class="x" onclick="S.sel=null;drawRoom();renderPanel()">×</button></h3>
+  return `<h3>${OP_TYPES[o.type]} <span class="muted" style="font-weight:400;font-size:13px">${wi >= 0 ? 'на стена ' + (wi + 1) : 'на вътрешна стена'}</span><button class="x" onclick="S.sel=null;drawRoom();renderPanel()">×</button></h3>
     <div class="chips" style="margin-bottom:8px">${OP_PRESETS[o.type].map(([a, b]) => `<button class="chip ${o.w === a && o.h === b ? 'on' : ''}" onclick="setOp({w:${a},h:${b}})">${fmtLen(a, false)}×${fmtLen(b, false)}</button>`).join('')}</div>
     <div class="grid3">
       <label class="f"><span>Ширина (${u})</span><input class="inp" inputmode="decimal" value="${inLen(o.w)}" onchange="setOp({w:parseLen(this.value)})"></label>
@@ -1175,7 +1197,7 @@ function setOp(p) {
 function setOpLeft(L) { const r = room(); const o = findSel(); if (!o || isNaN(L)) { renderPanel(); return; } change(() => { setLeftOff(r, o, L); clampOps(r); }); }
 function deleteOp() { const r = room(); const o = findSel(); change(() => { r.openings = r.openings.filter(x => x.id !== o.id); S.sel = null; }); }
 function dupOp() {
-  const r = room(); const o = findSel(); const g = geo(r); const w = g.W.find(x => x.w.id === o.wallId);
+  const r = room(); const o = findSel(); const g = geo(r); const w = g.AW.find(x => x.w.id === o.wallId);
   const c = { ...o, id: uid() }; c.off = o.off + o.w + 300 <= w.len - o.w ? o.off + o.w + 300 : Math.max(0, o.off - o.w - 300);
   change(() => { r.openings.push(c); clampOps(r); S.sel = { type: 'op', id: c.id }; });
 }
@@ -1183,7 +1205,7 @@ function dupOp() {
 // ---------- изглед на стена ----------
 function openElev(wallId) { S.elevWall = wallId; S.screen = 'elev'; const r = room(); S.elevWallIdx = r.walls.findIndex(w => w.id === wallId); if (S.sel?.type !== 'op') S.sel = null; render(); }
 function renderElev() {
-  const r = room(); const g = geo(r); const gw = g.W.find(x => x.w.id === S.elevWall);
+  const r = room(); const g = geo(r); const gw = g.AW.find(x => x.w.id === S.elevWall);
   if (!gw) { go('room'); return; }
   S.elevWallIdx = g.W.indexOf(gw);
   const m = $('#main');
@@ -1232,7 +1254,7 @@ function renderElev() {
   const ded = ops.reduce((a, o) => a + (opArea(o) >= minA ? opArea(o) : 0), 0);
   const pn = $('#epanel');
   pn.innerHTML = sel ? opPanel(r, sel).replace(/<button class="btn ghost" onclick="openElev[^<]*<\/button>/, '') :
-    `<h3>Стена ${S.elevWallIdx + 1} от ${n}
+    `<h3>${S.elevWallIdx >= 0 ? `Стена ${S.elevWallIdx + 1} от ${n}` : 'Вътрешна стена'}
       <span style="margin-left:auto;display:flex;gap:6px"><button class="btn ghost" style="min-height:36px" onclick="elevStep(-1)">‹</button><button class="btn ghost" style="min-height:36px" onclick="elevStep(1)">›</button></span></h3>
     <div class="stat"><div><b>${fmtNum(wallGross, 2)}</b><small>бруто, м²</small></div><div><b>${fmtNum(ded, 2)}</b><small>отвори, м²</small></div><div><b>${fmtNum(wallGross - ded, 2)}</b><small>нето, м²</small></div></div>
     <p class="note">Гледаш стената отвътре на стаята. Докосни врата или прозорец, за да ги промениш.</p>
@@ -1344,7 +1366,7 @@ function wallZone(r, from, to) {
   const minA = DB.settings.deductMin || 0;
   let gross = (g.perim + innerLen(r)) * seg / 1e6, ded = 0, rev = 0;
   (r.openings || []).forEach(o => {
-    if (!g.W.find(x => x.w.id === o.wallId)) return;
+    if (!g.AW.find(x => x.w.id === o.wallId)) return;
     const s0 = o.sill || 0, s1 = s0 + o.h;
     const ov = Math.max(0, Math.min(s1, top) - Math.max(s0, bot));
     if (opArea(o) >= minA) {
