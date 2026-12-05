@@ -407,14 +407,12 @@ function floorMenu() {
     <div class="row"><button class="btn danger" id="m_del" ${p.floors.length < 2 ? 'disabled' : ''}>Изтрий етажа</button><button class="btn" id="m_ok">Запази</button></div>`, () => {
     $('#m_ok').onclick = () => { closeModal(); change(() => { f.name = $('#m_fn').value.trim() || f.name; }); };
     $('#m_del').onclick = () => {
-      if (!confirm(`Да изтрия ли етажа „${f.name}“ с ${f.rooms.length} помещения?`)) return;
-      closeModal(); change(() => { p.floors = p.floors.filter(x => x.id !== f.id); S.fid = p.floors[0].id; });
+      askConfirm(`Да изтрия ли етажа „${esc(f.name)}“ с ${f.rooms.length} помещения?`, () => change(() => { p.floors = p.floors.filter(x => x.id !== f.id); S.fid = p.floors[0].id; }));
     };
   });
 }
 function deleteProject() {
-  const p = proj(); if (!confirm(`Да изтрия ли обекта „${p.name}“? Това не може да се върне.`)) return;
-  DB.projects = DB.projects.filter(x => x.id !== p.id); saveDB(); go('home');
+  const p = proj(); askConfirm(`Да изтрия ли обекта „${esc(p.name)}“? Това не може да се върне.`, () => { DB.projects = DB.projects.filter(x => x.id !== p.id); saveDB(); go('home'); });
 }
 function pinfoView() {
   const p = proj();
@@ -481,6 +479,10 @@ function modal(html, after) {
   document.body.appendChild(bg); after && after();
 }
 function closeModal() { $('#modal')?.remove(); }
+function askConfirm(msg, yes) {
+  modal(`<h3>Сигурен ли си?</h3><p>${msg}</p><div class="row"><button class="btn ghost" onclick="closeModal()">Не</button><button class="btn danger" id="m_yes">Да, изтрий</button></div>`,
+    () => { $('#m_yes').onclick = () => { closeModal(); yes(); }; });
+}
 
 // ---------- изглед на етажа (малък план) ----------
 function drawFloorPlan() {
@@ -829,8 +831,7 @@ function roomSettings() {
       if (dx || dy || rot) fitView(true);
     };
     $('#m_del').onclick = () => {
-      if (!confirm(`Да изтрия ли „${r.name}“?`)) return;
-      closeModal(); const f = floor(); change(() => { f.rooms = f.rooms.filter(x => x.id !== r.id); }); go('project');
+      askConfirm(`Да изтрия ли „${esc(r.name)}“?`, () => { const f = floor(); change(() => { f.rooms = f.rooms.filter(x => x.id !== r.id); }); go('project'); });
     };
     $('#m_dup').onclick = () => {
       const f = floor(); const c = JSON.parse(JSON.stringify(r)); c.id = uid(); c.name = r.name + ' (копие)';
