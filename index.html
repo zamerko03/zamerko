@@ -110,7 +110,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-ser
 <script>
 "use strict";
 /* ============ Zamerko: ядро ============ */
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 const STORE_KEY = 'zamerko.db.v1';
 
 // ---------- помощни ----------
@@ -1539,7 +1539,10 @@ function importBackup() {
 window.addEventListener('resize', () => { if (S.screen === 'project') drawFloorPlan(); if (S.screen === 'elev') renderElev(); });
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:' && window.top === window.self) {
-  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => { reg.update().catch(() => {}); }).catch(() => {});
+  // нова версия: презареди веднъж, за да се види веднага
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (reloaded || !navigator.serviceWorker.controller) return; reloaded = true; location.reload(); });
 }
 </script>
 </body>
