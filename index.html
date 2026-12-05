@@ -71,7 +71,7 @@ label.f span{display:block;font-size:13px;color:var(--muted);margin-bottom:3px}
 .canvas svg{position:absolute;inset:0;width:100%;height:100%;user-select:none;-webkit-user-select:none}
 .fab{position:absolute;right:10px;display:flex;flex-direction:column;gap:8px}
 .fab button{width:42px;height:42px;border-radius:12px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.18);font-size:18px}
-.panel{flex:0 0 auto;max-height:58%;overflow:auto;background:var(--card);border-top:1px solid var(--line);padding:10px 12px calc(10px + var(--safe-b));box-shadow:0 -2px 8px rgba(0,0,0,.05)}
+.panel{flex:0 0 auto;max-height:46%;overflow:auto;background:var(--card);border-top:1px solid var(--line);padding:10px 12px calc(10px + var(--safe-b));box-shadow:0 -2px 8px rgba(0,0,0,.05)}
 .panel h3{margin:0 0 8px;font-size:16px;display:flex;align-items:center;gap:8px}
 .panel h3 .x{margin-left:auto;font-size:22px;color:var(--muted);padding:0 6px}
 .dirs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
@@ -110,7 +110,7 @@ svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-ser
 <script>
 "use strict";
 /* ============ Zamerko: ядро ============ */
-const VERSION = '0.2.1';
+const VERSION = '0.3.0';
 const STORE_KEY = 'zamerko.db.v1';
 
 // ---------- помощни ----------
@@ -549,6 +549,17 @@ function roomSVG(r, v, opt = {}) {
       const p2 = { x: p1.x + w.u.x * o.w, y: p1.y + w.u.y * o.w };
       out += `<line x1="${X(p1, v)}" y1="${Y(p1, v)}" x2="${X(p2, v)}" y2="${Y(p2, v)}" stroke="transparent" stroke-width="${Math.max(30, w.t * v.s + 10)}" data-op="${o.id}"/>`;
     });
+    // дръжка по средата на избраната стена: плъзгане навън/навътре
+    if (sel?.type === 'wall') {
+      const w = g.W.find(x => x.w.id === sel.id);
+      if (w) {
+        const c = { x: (w.a.x + w.b.x) / 2 + w.n.x * w.t / 2, y: (w.a.y + w.b.y) / 2 + w.n.y * w.t / 2 };
+        const cx = X(c, v), cy = Y(c, v); const nx = w.n.x, ny = -w.n.y;
+        const a1 = { x: cx + nx * 26, y: cy + ny * 26 }, a2 = { x: cx - nx * 26, y: cy - ny * 26 };
+        out += `<line x1="${a1.x}" y1="${a1.y}" x2="${a2.x}" y2="${a2.y}" stroke="#1f6feb" stroke-width="2.5" marker-end="url(#arr)" marker-start="url(#arr)" pointer-events="none"/>`;
+        out += `<circle cx="${cx}" cy="${cy}" r="13" fill="#1f6feb" stroke="#fff" stroke-width="3"/><circle cx="${cx}" cy="${cy}" r="30" fill="transparent" data-handle="${w.w.id}"/>`;
+      }
+    }
     // начална точка
     if (!r.closed) {
       const fs = fromStart(r);
@@ -622,9 +633,9 @@ function renderRoom() {
       <div class="panel" id="panel"></div></div>`;
     setupPanZoom($('#cv'));
   }
+  renderPanel();
   if (!S.view) fitView(false);
   drawRoom();
-  renderPanel();
 }
 function fitView(redraw) {
   const r = room(); const cv = $('#cv'); if (!cv) return;
@@ -665,11 +676,22 @@ function setupPanZoom(cv) {
   const pts = new Map(); let start = null, moved = false, lastTap = 0, lastTapTarget = null;
   cv.addEventListener('pointerdown', e => {
     cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 1) { start = { x: e.clientX, y: e.clientY, tx: S.view.tx, ty: S.view.ty, target: e.target }; moved = false; }
+    if (pts.size === 1) {
+      const h = e.target?.closest?.('[data-handle]');
+      if (h) { const r = room(); const i = r.walls.findIndex(w => w.id === h.dataset.handle); const gw = geo(r).W[i];
+        start = { x: e.clientX, y: e.clientY, drag: { i, n: gw.n, orig: JSON.stringify(r), snap: JSON.stringify(proj()) } }; moved = true; return; }
+      start = { x: e.clientX, y: e.clientY, tx: S.view.tx, ty: S.view.ty, target: e.target }; moved = false;
+    }
     if (pts.size === 2) { const [a, b] = [...pts.values()]; start = { pinch: Math.hypot(a.x - b.x, a.y - b.y), s: S.view.s, tx: S.view.tx, ty: S.view.ty, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }; moved = true; }
   });
   cv.addEventListener('pointermove', e => {
     if (!pts.has(e.pointerId) || !start) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (start.drag) {
+      const D = start.drag; const dx = (e.clientX - start.x) / S.view.s, dy = -(e.clientY - start.y) / S.view.s;
+      const d = Math.round((dx * D.n.x + dy * D.n.y) / 10) * 10;
+      if (d !== D.last) { D.last = d; const r = room(); Object.assign(r, shiftWall(JSON.parse(D.orig), D.i, d)); drawRoom(); showDragInfo(d); }
+      return;
+    }
     const rect = cv.getBoundingClientRect();
     if (pts.size === 1 && !start.pinch) {
       const dx = e.clientX - start.x, dy = e.clientY - start.y;
@@ -684,6 +706,11 @@ function setupPanZoom(cv) {
   });
   const end = e => {
     if (!pts.has(e.pointerId)) return; pts.delete(e.pointerId);
+    if (start?.drag) {
+      const D = start.drag; start = null; pts.clear();
+      if (D.last) { HIST.undo.push(D.snap); HIST.redo = []; const r = room(); clampOps(r); proj().updated = Date.now(); saveDB(); }
+      header(); drawRoom(); renderPanel(); return;
+    }
     if (pts.size === 0) {
       if (!moved && start && !start.pinch) {
         const t = document.elementFromPoint(e.clientX, e.clientY);
@@ -707,6 +734,21 @@ function onCanvasTap(t, dbl) {
   else S.sel = null;
   drawRoom(); renderPanel();
 }
+// Мести стена i успоредно на себе си с d мм навън (+) или навътре (−); съседните се удължават или скъсяват
+function shiftWall(r, i, d) {
+  const g = geo(r); const n = r.walls.length; if (!d) return r;
+  const P = g.pts.map(p => ({ ...p })); const w = g.W[i]; const s = { x: w.n.x * d, y: w.n.y * d };
+  const onShift = (p, u) => { const den = u.x * w.n.x + u.y * w.n.y; if (Math.abs(den) < 0.05) return null; const t = d / den; return { x: p.x + u.x * t, y: p.y + u.y * t }; };
+  const prev = i > 0 ? g.W[i - 1] : (r.closed ? g.W[n - 1] : null);
+  const next = i < n - 1 ? g.W[i + 1] : (r.closed ? g.W[0] : null);
+  let A = prev ? onShift(w.a, prev.u) : null; if (!A) A = { x: w.a.x + s.x, y: w.a.y + s.y };
+  let B = next ? onShift(w.b, next.u) : null; if (!B) B = { x: w.b.x + s.x, y: w.b.y + s.y };
+  P[i] = A; P[i + 1] = B; if (r.closed) { if (i === 0) P[n] = A; if (i === n - 1) P[0] = B; }
+  r.ox = P[0].x; r.oy = P[0].y;
+  r.walls.forEach((x, k) => { const a = P[k], b = P[k + 1]; const L = Math.hypot(b.x - a.x, b.y - a.y); if (L > 0.5) { x.len = Math.round(L * 10) / 10; x.ang = normAng(deg(Math.atan2(b.y - a.y, b.x - a.x))); } else x.len = 1; });
+  return r;
+}
+function showDragInfo(d) { toast((d > 0 ? 'навън ' : d < 0 ? 'навътре ' : '') + fmtLen(Math.abs(d))); }
 function findSel() {
   const r = room(); if (!r || !S.sel) return null;
   if (S.sel.type === 'wall') return r.walls.find(w => w.id === S.sel.id);
@@ -722,6 +764,8 @@ function renderPanel() {
   else if (S.sel?.type === 'op' && sel) pn.innerHTML = opPanel(r, sel);
   else if (!r.closed) pn.innerHTML = drawPanel(r);
   else pn.innerHTML = roomPanel(r);
+  // ако панелът промени размера на чертежа, нагласи изгледа, за да се вижда цялата стая
+  const cv = $('#cv'); if (cv) { const h = cv.clientHeight; if (S.cvH && Math.abs(h - S.cvH) > 20) fitView(true); S.cvH = h; }
   if (!S.sel && !r.closed) {
     const li = $('#d_len'); if (li) { li.addEventListener('input', () => { S.draft.len = parseLen(li.value); drawRoom(); }); li.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addWall(); } }); }
   }
@@ -891,7 +935,7 @@ function wallPanel(r, w) {
       <button class="btn ghost" onclick="splitWall()" ${w.auto ? 'disabled' : ''}>✂ Раздели</button>
       <button class="btn danger" onclick="deleteWall()">Изтрий</button>
     </div>
-    <p class="note">Промяна на дължината или посоката мести следващите стени заедно с нея.${r.closed ? ' Затварящата стена се нагласява сама.' : ''}</p>`;
+    <p class="note">Хвани синята точка в средата на стената и я плъзни, за да я преместиш. Съседните стени се удължават или скъсяват сами. Промяна на дължината тук мести следващите стени заедно с нея.${r.closed ? ' Затварящата стена се нагласява сама.' : ''}</p>`;
 }
 function setWall(k, v) {
   const r = room(); const w = findSel(); if (!w || (k !== 'kind' && !(v >= 0 || (k === 'ang' && !isNaN(v))))) { render(); return; }
