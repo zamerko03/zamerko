@@ -101,16 +101,34 @@ label.f span{display:block;font-size:13px;color:var(--muted);margin-bottom:3px}
   .panel{max-height:none;width:360px;border-top:0;border-left:1px solid var(--line)}
 }
 svg text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+/* начален екран */
+#splash{position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 45%,#2d5488 0%,#1f3a5f 55%,#13253d 100%);color:#fff;overflow:hidden;animation:spOut .35s ease-in 1.45s forwards}
+#splash .sp-word{display:flex;font:800 clamp(40px,13vw,76px)/1 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;letter-spacing:.02em;position:relative}
+#splash .sp-word span{display:inline-block;opacity:0;transform:translateY(28px) scale(.6) rotate(-8deg);filter:blur(8px);animation:spIn .5s cubic-bezier(.2,1.4,.4,1) forwards;text-shadow:0 0 18px rgba(120,180,255,.55)}
+#splash .sp-word::after{content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 35%,rgba(255,255,255,.7) 50%,transparent 65%);mix-blend-mode:overlay;transform:translateX(-120%);animation:spShine .6s ease-out .8s forwards}
+#splash .sp-tape{margin-top:16px;height:6px;width:min(70vw,340px);border-radius:3px;background:repeating-linear-gradient(90deg,#ffd43b 0 10px,#f59f00 10px 12px);transform:scaleX(0);transform-origin:left;animation:spTape .6s cubic-bezier(.6,0,.2,1) .45s forwards;box-shadow:0 0 12px rgba(255,212,59,.6)}
+#splash .sp-sub{margin-top:12px;font-size:14px;opacity:0;letter-spacing:.12em;text-transform:uppercase;color:#cfe0ff;animation:spFade .4s ease-out .85s forwards}
+#splash .sp-ring{position:absolute;left:50%;top:50%;width:40px;height:40px;margin:-20px 0 0 -20px;border:2px solid rgba(160,200,255,.5);border-radius:50%;transform:scale(0);animation:spRing 1.3s ease-out .2s forwards}
+#splash .sp-ring.r2{animation-delay:.5s}
+@keyframes spIn{to{opacity:1;transform:none;filter:none}}
+@keyframes spShine{to{transform:translateX(120%)}}
+@keyframes spTape{to{transform:scaleX(1)}}
+@keyframes spFade{to{opacity:.85}}
+@keyframes spRing{0%{transform:scale(0);opacity:.9}100%{transform:scale(14);opacity:0}}
+@keyframes spOut{to{opacity:0;transform:scale(1.06);visibility:hidden}}
+@media (prefers-reduced-motion:reduce){#splash *{animation-duration:.01s!important;animation-delay:0s!important}}
 </style>
 </head>
 <body>
+<div id="splash" aria-hidden="true"><div class="sp-ring"></div><div class="sp-ring r2"></div><div class="sp-word"><span style="animation-delay:0.00s">З</span><span style="animation-delay:0.06s">а</span><span style="animation-delay:0.12s">м</span><span style="animation-delay:0.18s">е</span><span style="animation-delay:0.24s">р</span><span style="animation-delay:0.30s">к</span><span style="animation-delay:0.36s">о</span></div><div class="sp-tape"></div><div class="sp-sub">заснемане на обекти</div></div>
+<script>(function(){var s=document.getElementById('splash');function g(){if(s&&s.parentNode)s.parentNode.removeChild(s);s=null}s.addEventListener('click',g);setTimeout(g,1850);})();</script>
 <header id="hdr"></header>
 <main id="main"></main>
 <div class="toast" id="toast"></div>
 <script>
 "use strict";
 /* ============ Zamerko: ядро ============ */
-const VERSION = '0.6.1';
+const VERSION = '0.6.2';
 const STORE_KEY = 'zamerko.db.v1';
 
 // ---------- помощни ----------
